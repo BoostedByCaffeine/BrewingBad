@@ -1,0 +1,255 @@
+import * as THREE from 'three/webgpu';
+import {
+  pass,
+  mrt,
+  output,
+  emissive,
+  renderOutput,
+  screenUV,
+  float,
+  uniform,
+  Fn,
+} from 'three/tsl';
+import { bloom } from 'three/addons/tsl/display/BloomNode.js';
+import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
+import { GRAPHICS_PRESETS } from './GraphicsConfig';
+import type { GraphicsPreset } from '../types';
+
+export interface BrewingBadRendererBundle {
+  renderer: THREE.WebGPURenderer;
+  renderPipeline: THREE.RenderPipeline | null;
+  isSoftwareGl: boolean;
+  backendName: 'WebGPU' | 'WebGL2';
+  renderFrame: (scene: THREE.Scene, camera: THREE.PerspectiveCamera) => void;
+  setSize: (width: number, height: number) => void;
+  applyPreset: (preset: GraphicsPreset) => void;
+  setBloomEnabled: (enabled: boolean) => void;
+  setVignetteEnabled: (enabled: boolean) => void;
+  buildEnvironment: (scene: THREE.Scene) => THREE.Texture | null;
+  scheduleNextSoftwareFrame: (cb: () => void) => number;
+  dispose: () => void;
+}
+
+export function detectSoftwareWebGL(): boolean {
+  try {
+    const canvas = document.createElement('canvas');
+    const gl = canvas.getContext('webgl2');
+    if (!gl) return true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+    const gpu = String(gl.getParameter(param) ?? '');
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+  } catch {
+    return true;
+  }
+}
+
+function createProceduralStudioEnvironmentScene(): THREE.Scene {
+  const envScene = new THREE.Scene();
+  envScene.background = new THREE.Color(0x28211b);
+
+  // Warm New Mexico desert sun bounce + cool lab skylight softboxes
+  const ceilingMat = new THREE.MeshBasicMaterial({ color: 0xffe4c4, side: THREE.DoubleSide });
+  const ceiling = new THREE.Mesh(new THREE.PlaneGeometry(16, 16), ceilingMat);
+  ceiling.position.set(0, 8, 0);
+  ceiling.rotation.x = Math.PI / 2;
+  envScene.add(ceiling);
+
+  const warmWallMat = new THREE.MeshBasicMaterial({ color: 0xffb36b, side: THREE.DoubleSide });
+  const warmWall = new THREE.Mesh(new THREE.PlaneGeometry(14, 8), warmWallMat);
+  warmWall.position.set(9, 3, -2);
+  warmWall.rotation.y = -Math.PI / 2;
+  envScene.add(warmWall);
+
+  const coolWallMat = new THREE.MeshBasicMaterial({ color: 0x6ba8c9, side: THREE.DoubleSide });
+  const coolWall = new THREE.Mesh(new THREE.PlaneGeometry(14, 8), coolWallMat);
+  coolWall.position.set(-9, 3, 2);
+  coolWall.rotation.y = Math.PI / 2;
+  envScene.add(coolWall);
+
+  const floorMat = new THREE.MeshBasicMaterial({ color: 0x4b382a, side: THREE.DoubleSide });
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(18, 18), floorMat);
+  floor.position.set(0, -4, 0);
+  floor.rotation.x = -Math.PI / 2;
+  envScene.add(floor);
+
+  return envScene;
+}
+
+export async function createBrewingBadRenderer(
+  canvas: HTMLCanvasElement,
+  scene: THREE.Scene,
+  camera: THREE.PerspectiveCamera,
+  initialPreset: GraphicsPreset
+): Promise<BrewingBadRendererBundle> {
+  const isSoftwareGl = detectSoftwareWebGL();
+  const presetCfg = GRAPHICS_PRESETS[initialPreset] ?? GRAPHICS_PRESETS.HIGH;
+
+  const renderer = new THREE.WebGPURenderer({
+    canvas,
+    antialias: !isSoftwareGl,
+    powerPreference: 'high-performance',
+  });
+
+  await renderer.init();
+
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.08;
+  renderer.shadowMap.enabled = !isSoftwareGl;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
+  renderer.setPixelRatio(
+    isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, presetCfg.maxPixelRatio)
+  );
+
+  const backend = (renderer as unknown as { backend?: { isWebGPUBackend?: boolean } }).backend;
+  const backendName: 'WebGPU' | 'WebGL2' = backend?.isWebGPUBackend ? 'WebGPU' : 'WebGL2';
+
+  let renderPipeline: THREE.RenderPipeline | null = null;
+  const bloomGain = uniform(presetCfg.bloomStrength);
+  const bloomOn = uniform(1.0);
+  const vignetteStrength = uniform(0.42);
+  let bloomNodeRef: ReturnType<typeof bloom> | null = null;
+
+  // Use full single-pass MRT Selective Bloom + TSL Vignette + FXAA RenderPipeline on hardware GPUs
+  if (!isSoftwareGl) {
+    try {
+      renderPipeline = new THREE.RenderPipeline(renderer);
+      const scenePass = pass(scene, camera);
+      scenePass.setMRT(
+        mrt({
+          output,
+          emissive,
+        })
+      );
+
+      const colorTex = scenePass.getTextureNode('output');
+      const emissiveTex = scenePass.getTextureNode('emissive');
+
+      const bloomPass = bloom(emissiveTex);
+      bloomPass.threshold.value = 0.02;
+      bloomPass.strength.value = presetCfg.bloomStrength;
+      bloomPass.radius.value = presetCfg.bloomRadius;
+      bloomNodeRef = bloomPass;
+
+      const composed = Fn(() => {
+        const base = colorTex.add(bloomPass.mul(bloomOn));
+        const dist = screenUV.sub(0.5).length();
+        const vig = float(1.0).sub(dist.mul(vignetteStrength).mul(dist.mul(1.8))).clamp(0.45, 1.0);
+        return base.mul(vig);
+      });
+
+      const toned = renderOutput(composed());
+      renderPipeline.outputNode = fxaa(toned);
+    } catch {
+      renderPipeline = null;
+    }
+  }
+
+  let envTexture: THREE.Texture | null = null;
+
+  const buildEnvironment = (targetScene: THREE.Scene): THREE.Texture | null => {
+    try {
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      const envScene = createProceduralStudioEnvironmentScene();
+      const rt = pmrem.fromScene(envScene, 0.04);
+      envTexture = rt.texture;
+      targetScene.environment = envTexture;
+      envScene.traverse((obj) => {
+        const m = obj as THREE.Mesh;
+        m.geometry?.dispose();
+        if (m.material && !Array.isArray(m.material)) {
+          m.material.dispose();
+        }
+      });
+      pmrem.dispose();
+      return envTexture;
+    } catch {
+      return null;
+    }
+  };
+
+  const applyPreset = (preset: GraphicsPreset) => {
+    const cfg = GRAPHICS_PRESETS[preset] ?? GRAPHICS_PRESETS.HIGH;
+    renderer.setPixelRatio(
+      isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, cfg.maxPixelRatio)
+    );
+    bloomGain.value = cfg.bloomStrength;
+    if (bloomNodeRef) {
+      bloomNodeRef.strength.value = cfg.bloomStrength;
+      bloomNodeRef.radius.value = cfg.bloomRadius;
+    }
+  };
+
+  const setBloomEnabled = (enabled: boolean) => {
+    bloomOn.value = enabled ? 1.0 : 0.0;
+  };
+
+  const setVignetteEnabled = (enabled: boolean) => {
+    vignetteStrength.value = enabled ? 0.42 : 0.0;
+  };
+
+  const renderFrame = (targetScene: THREE.Scene, targetCamera: THREE.PerspectiveCamera) => {
+    if (renderPipeline && !isSoftwareGl) {
+      renderPipeline.render();
+    } else {
+      renderer.render(targetScene, targetCamera);
+    }
+  };
+
+  const setSize = (width: number, height: number) => {
+    const w = Math.max(1, width);
+    const h = Math.max(1, height);
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+  };
+
+  // Software-WebGL frame pacing using WebGL2 fenceSync when running on SwiftShader
+  const scheduleNextSoftwareFrame = (cb: () => void): number => {
+    try {
+      const gl = (renderer.getContext?.() as WebGL2RenderingContext | null) ?? null;
+      if (gl && typeof gl.fenceSync === 'function') {
+        const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+        gl.flush();
+        let timerId = 0;
+        const poll = () => {
+          const status = sync ? gl.getSyncParameter(sync, gl.SYNC_STATUS) : gl.SIGNALED;
+          if (status === gl.UNSIGNALED) {
+            timerId = window.setTimeout(poll, 8);
+          } else {
+            if (sync) gl.deleteSync(sync);
+            timerId = window.setTimeout(cb, 85);
+          }
+        };
+        timerId = window.setTimeout(poll, 8);
+        return timerId;
+      }
+    } catch {
+      // Fallback below
+    }
+    return window.setTimeout(cb, 95);
+  };
+
+  const dispose = () => {
+    if (envTexture && envTexture.isTexture && typeof envTexture.dispose === 'function') {
+      envTexture.dispose();
+    }
+    renderer.dispose();
+  };
+
+  return {
+    renderer,
+    renderPipeline,
+    isSoftwareGl,
+    backendName,
+    renderFrame,
+    setSize,
+    applyPreset,
+    setBloomEnabled,
+    setVignetteEnabled,
+    buildEnvironment,
+    scheduleNextSoftwareFrame,
+    dispose,
+  };
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Brewing Bad",
+  "description": "Pure roasts. Bad intentions. A first-person 3D chemistry-barista and turf-war simulation powered by Three.js WebGPU & TSL.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,302 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { GameEngine } from './game/GameEngine';
+import { SaveManager } from './game/core/SaveManager';
+import type {
+  FloatingTagEvent,
+  GameSnapshot,
+  PantryInventory,
+  ProjectedBubble,
+  SaveDataV1,
+  StationId,
+  StereoStationId,
+} from './game/types';
+import { IconSpriteSheet } from './ui/IconSprite';
+import { TitleScreen } from './ui/TitleScreen';
+import { HUDController } from './ui/HUDController';
+import { WorldToScreenOverlay } from './ui/WorldToScreenOverlay';
+import { DialogueOverlay } from './ui/DialogueOverlay';
+import { RecipeWindshield } from './ui/RecipeWindshield';
+import { PantryDrawer } from './ui/PantryDrawer';
+import { TurfMapModal } from './ui/TurfMapModal';
+import { FixerShopModal } from './ui/FixerShopModal';
+import { DailyManifestModal } from './ui/DailyManifestModal';
+import { DevCheatDrawer } from './ui/DevCheatDrawer';
+import { CreditsOverlay, PauseModal, SettingsModal } from './ui/OverlayModals';
+
+type ActiveModal = 'none' | 'pantry' | 'turf' | 'shop' | 'settings' | 'dev';
+
+export default function App() {
+  const canvasContainerRef = useRef<HTMLDivElement | null>(null);
+  const engineRef = useRef<GameEngine | null>(null);
+
+  const [snap, setSnap] = useState<GameSnapshot | null>(null);
+  const [bubbles, setBubbles] = useState<ProjectedBubble[]>([]);
+  const [floatingTags, setFloatingTags] = useState<FloatingTagEvent[]>([]);
+  const [activeModal, setActiveModal] = useState<ActiveModal>('none');
+  const [recipesOpen, setRecipesOpen] = useState(false);
+  const [hasSave, setHasSave] = useState(() => SaveManager.hasExistingSave());
+
+  const activeModalRef = useRef<ActiveModal>('none');
+  activeModalRef.current = activeModal;
+  const snapRef = useRef<GameSnapshot | null>(null);
+  snapRef.current = snap;
+  const cheatBufferRef = useRef('');
+
+  const openModal = useCallback((modal: ActiveModal) => {
+    setActiveModal(modal);
+    engineRef.current?.setModalPauseLock(modal !== 'none');
+  }, []);
+
+  const closeModal = useCallback(() => {
+    setActiveModal('none');
+    engineRef.current?.setModalPauseLock(false);
+  }, []);
+
+  // Mount imperative WebGPU GameEngine strictly ONCE inside isolated ref container
+  useEffect(() => {
+    const container = canvasContainerRef.current;
+    if (!container) return;
+
+    const engine = new GameEngine(container, {
+      onSnapshot: (nextSnap) => {
+        setSnap(nextSnap);
+        setHasSave(SaveManager.hasExistingSave());
+      },
+      onProjections: (nextBubbles) => {
+        setBubbles(nextBubbles);
+      },
+      onFloatingTag: (tag) => {
+        setFloatingTags((prev) => [...prev.slice(-4), tag]);
+        window.setTimeout(() => {
+          setFloatingTags((prev) => prev.filter((t) => t.id !== tag.id));
+        }, 1600);
+      },
+      onBlueJarTrigger: () => {
+        setActiveModal('dev');
+        engine.setModalPauseLock(true);
+      },
+    });
+    engineRef.current = engine;
+
+    engine.init().catch((err) => {
+      console.error('Brewing Bad renderer initialization error:', err);
+    });
+
+    return () => {
+      engine.dispose();
+      engineRef.current = null;
+    };
+  }, []);
+
+  // Desktop Hotkey Hub & Single Modal Stack Esc Handler + HEISENBREW secret cheat buffer
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA')) {
+        return;
+      }
+
+      const engine = engineRef.current;
+      const curSnap = snapRef.current;
+      if (!engine || !curSnap) return;
+
+      // Secret "HEISENBREW" cheat buffer to open Blue Jar Dev Drawer
+      if (e.key.length === 1 && /[a-zA-Z]/.test(e.key)) {
+        cheatBufferRef.current = (cheatBufferRef.current + e.key.toUpperCase()).slice(-10);
+        if (cheatBufferRef.current === 'HEISENBREW') {
+          cheatBufferRef.current = '';
+          openModal('dev');
+          return;
+        }
+      }
+
+      // Title screen start handshake: Enter or Space starts immediately
+      if (curSnap.phase === 'title' && activeModalRef.current === 'none') {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          engine.startGame(SaveManager.hasExistingSave());
+        }
+        return;
+      }
+
+      // Esc closes active modal stack first, otherwise toggles Pause
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        if (activeModalRef.current !== 'none') {
+          closeModal();
+        } else if (curSnap.phase === 'playing') {
+          engine.setPhase('paused');
+        } else if (curSnap.phase === 'paused') {
+          engine.setPhase('playing');
+        }
+        return;
+      }
+
+      // Mode A Dialogue advance via Space / Enter
+      if (curSnap.dialogueModeA) {
+        if (e.key === ' ' || e.key === 'Enter') {
+          e.preventDefault();
+          engine.advanceModeADialogue();
+        }
+        return;
+      }
+
+      if (curSnap.phase !== 'playing') return;
+
+      const lower = e.key.toLowerCase();
+      if (lower === 'r') {
+        setRecipesOpen((prev) => !prev);
+      } else if (lower === 'i') {
+        openModal(activeModalRef.current === 'pantry' ? 'none' : 'pantry');
+      } else if (lower === 'm') {
+        openModal(activeModalRef.current === 'turf' ? 'none' : 'turf');
+      } else if (lower === 'f') {
+        openModal(activeModalRef.current === 'shop' ? 'none' : 'shop');
+      } else if (activeModalRef.current === 'none') {
+        if (e.key === '1') engine.useStation('grinder');
+        else if (e.key === '2') engine.useStation('bunsen');
+        else if (e.key === '3') engine.useStation('milk');
+        else if (e.key === '4') engine.useStation('pipette');
+        else if (e.key === '5') engine.useStation('window');
+        else if (e.key === ' ') {
+          e.preventDefault();
+          if (curSnap.boilerActive) {
+            engine.stopBoilerExtraction();
+          } else {
+            engine.useStation('bunsen');
+          }
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [closeModal, openModal]);
+
+  const handleToggleFullscreen = () => {
+    if (!document.fullscreenElement) {
+      document.documentElement.requestFullscreen?.().catch(() => {});
+    } else {
+      document.exitFullscreen?.().catch(() => {});
+    }
+  };
+
+  return (
+    <main className="relative w-screen h-screen overflow-hidden bg-[#0A0D0E]">
+      {/* Bundled Zero-Emoji Phosphor Duotone + 6 Custom SVG Sprite Sheet */}
+      <IconSpriteSheet />
+
+      {/* Isolated 3D WebGPU Canvas Mount Container (never re-rendered by React HUD updates) */}
+      <div ref={canvasContainerRef} className="fixed inset-0 w-full h-full" />
+
+      {/* Native-DPI DOM UI Layers */}
+      {snap && snap.phase === 'title' && (
+        <TitleScreen
+          hasSave={hasSave}
+          part1Completed={snap.part1Completed}
+          rendererBackend={snap.rendererBackend}
+          onStartNew={() => {
+            engineRef.current?.devAction('reset_clean');
+            engineRef.current?.startGame(false);
+          }}
+          onContinue={() => engineRef.current?.startGame(true)}
+          onOpenSettings={() => openModal('settings')}
+          onOpenCredits={() => engineRef.current?.setPhase('credits')}
+        />
+      )}
+
+      {snap && snap.phase === 'playing' && (
+        <>
+          <WorldToScreenOverlay bubbles={bubbles} floatingTags={floatingTags} />
+
+          <HUDController
+            snap={snap}
+            recipesOpen={recipesOpen}
+            onUseStation={(st: StationId) => engineRef.current?.useStation(st)}
+            onSelectIngredient={(kind, val) => engineRef.current?.selectIngredient(kind, val)}
+            onDumpCup={() => engineRef.current?.dumpCup()}
+            onServeRunner={() => engineRef.current?.serveStreetRunnerThermos()}
+            onToggleRecipes={() => setRecipesOpen((prev) => !prev)}
+            onOpenPantry={() => openModal('pantry')}
+            onOpenTurfMap={() => openModal('turf')}
+            onOpenFixerShop={() => openModal('shop')}
+            onOpenSettings={() => openModal('settings')}
+            onToggleMute={() => engineRef.current?.updateSettings({ muted: !snap.settings.muted })}
+            onToggleFullscreen={handleToggleFullscreen}
+            onPause={() => engineRef.current?.setPhase('paused')}
+            onCycleStereo={(next: StereoStationId) => engineRef.current?.setStereoStation(next)}
+          />
+
+          <RecipeWindshield open={recipesOpen} onClose={() => setRecipesOpen(false)} />
+
+          <DialogueOverlay
+            modeA={snap.dialogueModeA}
+            modeB={snap.dialogueModeB}
+            onAdvanceModeA={() => engineRef.current?.advanceModeADialogue()}
+            onSkipTutorial={() => engineRef.current?.skipTutorial()}
+          />
+        </>
+      )}
+
+      {snap && (
+        <>
+          <PantryDrawer
+            open={activeModal === 'pantry'}
+            snap={snap}
+            onClose={closeModal}
+            onRestock={(id: keyof PantryInventory) => engineRef.current?.restockIngredient(id)}
+          />
+
+          <TurfMapModal
+            open={activeModal === 'turf'}
+            snap={snap}
+            onClose={closeModal}
+            onDriveToStage={(stageId) => engineRef.current?.travelToStage(stageId)}
+          />
+
+          <FixerShopModal
+            open={activeModal === 'shop'}
+            snap={snap}
+            onClose={closeModal}
+            onBuyUpgrade={(id) => engineRef.current?.purchaseUpgrade(id)}
+          />
+
+          <DevCheatDrawer
+            open={activeModal === 'dev'}
+            snap={snap}
+            onClose={closeModal}
+            onDevAction={(action, payload) => engineRef.current?.devAction(action, payload)}
+            onToggleSetting={(key, val) => engineRef.current?.updateSettings({ [key]: val })}
+          />
+
+          <PauseModal
+            open={snap.phase === 'paused' && activeModal === 'none'}
+            onResume={() => engineRef.current?.setPhase('playing')}
+            onOpenSettings={() => openModal('settings')}
+            onReturnTitle={() => engineRef.current?.setPhase('title')}
+          />
+
+          <SettingsModal
+            open={activeModal === 'settings'}
+            snap={snap}
+            onClose={closeModal}
+            onUpdateSettings={(patch: Partial<SaveDataV1['settings']>) => engineRef.current?.updateSettings(patch)}
+          />
+
+          <DailyManifestModal
+            snap={snap}
+            onNextShift={(stageId) => engineRef.current?.startNextShift(stageId)}
+            onRollCredits={() => engineRef.current?.setPhase('credits')}
+            onEnterFreeplay={() => engineRef.current?.enterFreeplay()}
+          />
+
+          <CreditsOverlay
+            open={snap.phase === 'credits'}
+            onContinueFreeplay={() => engineRef.current?.enterFreeplay()}
+            onReturnTitle={() => engineRef.current?.setPhase('title')}
+          />
+        </>
+      )}
+    </main>
+  );
+}
