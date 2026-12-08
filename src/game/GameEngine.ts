@@ -253,13 +253,32 @@ export class GameEngine {
     document.addEventListener('visibilitychange', this.visibilityHandler);
   }
 
+  private replaceCanvas(): HTMLCanvasElement {
+    if (this.canvas.parentElement === this.container) {
+      this.container.removeChild(this.canvas);
+    }
+    const nextCanvas = document.createElement('canvas');
+    nextCanvas.className = 'block w-full h-full outline-none';
+    nextCanvas.setAttribute('data-testid', 'brewing-bad-canvas');
+    this.container.appendChild(nextCanvas);
+    this.canvas = nextCanvas;
+    return nextCanvas;
+  }
+
   async init(): Promise<void> {
-    this.rendererBundle = await createBrewingBadRenderer(
+    const bundle = await createBrewingBadRenderer(
       this.canvas,
+      () => this.replaceCanvas(),
       this.scene,
       this.camera,
       this.save.settings.graphicsPreset
     );
+    if (this.disposed) {
+      bundle.dispose();
+      return;
+    }
+    this.rendererBundle = bundle;
+    this.canvas = bundle.canvas;
     this.rendererBundle.buildEnvironment(this.scene);
     this.rendererBundle.setBloomEnabled(this.save.settings.bloomEnabled);
     this.rendererBundle.setVignetteEnabled(this.save.settings.vignetteEnabled);

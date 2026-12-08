@@ -35,6 +35,8 @@ export default function App() {
   const [activeModal, setActiveModal] = useState<ActiveModal>('none');
   const [recipesOpen, setRecipesOpen] = useState(false);
   const [hasSave, setHasSave] = useState(() => SaveManager.hasExistingSave());
+  const [initError, setInitError] = useState<string | null>(null);
+  const [retryTick, setRetryTick] = useState(0);
 
   const activeModalRef = useRef<ActiveModal>('none');
   activeModalRef.current = activeModal;
@@ -78,7 +80,10 @@ export default function App() {
     });
     engineRef.current = engine;
 
+    setInitError(null);
     engine.init().catch((err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      setInitError(msg);
       console.error('Brewing Bad renderer initialization error:', err);
     });
 
@@ -86,7 +91,7 @@ export default function App() {
       engine.dispose();
       engineRef.current = null;
     };
-  }, []);
+  }, [retryTick]);
 
   // Desktop Hotkey Hub & Single Modal Stack Esc Handler + HEISENBREW secret cheat buffer
   useEffect(() => {
@@ -296,6 +301,27 @@ export default function App() {
             onReturnTitle={() => engineRef.current?.setPhase('title')}
           />
         </>
+      )}
+
+      {initError && !snap && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-6 bg-[#0A0D0E]">
+          <div className="hud-panel-solid rounded-2xl max-w-md w-full p-6 border border-[#EF4444]/40">
+            <div className="text-xs font-display font-bold uppercase tracking-widest text-[#EF4444]">
+              Graphics Initialization Failed
+            </div>
+            <h1 className="font-display font-extrabold text-xl text-white mt-1.5">
+              Unable to start 3D Lab Renderer
+            </h1>
+            <p className="text-sm text-[#D1D5DB] mt-2 leading-relaxed">{initError}</p>
+            <button
+              type="button"
+              onClick={() => setRetryTick((n) => n + 1)}
+              className="mt-5 w-full py-2.5 px-4 rounded-lg bg-[#0B5D34] hover:bg-[#0f7442] text-white font-display font-bold text-sm uppercase tracking-wider cursor-pointer transition-colors"
+            >
+              Retry Graphics Init
+            </button>
+          </div>
+        </div>
       )}
     </main>
   );

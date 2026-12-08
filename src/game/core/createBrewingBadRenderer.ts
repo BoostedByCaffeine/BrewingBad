@@ -18,6 +18,7 @@ import type { GraphicsPreset } from '../types';
 export interface BrewingBadRendererBundle {
   renderer: THREE.WebGPURenderer;
   renderPipeline: THREE.RenderPipeline | null;
+  canvas: HTMLCanvasElement;
   isSoftwareGl: boolean;
   backendName: 'WebGPU' | 'WebGL2';
   renderFrame: (scene: THREE.Scene, camera: THREE.PerspectiveCamera) => void;
@@ -30,18 +31,103 @@ export interface BrewingBadRendererBundle {
   dispose: () => void;
 }
 
-export function detectSoftwareWebGL(): boolean {
+function isSoftwareRendererString(gpu: string): boolean {
+  return /SwiftShader|llvmpipe|softpipe|Software|Basic Render|ANGLE \(Google, Vulkan/i.test(gpu);
+}
+
+function inspectWebGL2SoftwareFlag(gl: WebGL2RenderingContext): boolean {
   try {
-    const canvas = document.createElement('canvas');
-    const gl = canvas.getContext('webgl2');
-    if (!gl) return true;
     const ext = gl.getExtension('WEBGL_debug_renderer_info');
     const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
     const gpu = String(gl.getParameter(param) ?? '');
-    gl.getExtension('WEBGL_lose_context')?.loseContext();
-    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+    return isSoftwareRendererString(gpu);
   } catch {
-    return true;
+    return false;
+  }
+}
+
+function acquireWebGL2Context(
+  initialCanvas: HTMLCanvasElement,
+  replaceCanvas: () => HTMLCanvasElement
+): { canvas: HTMLCanvasElement; gl: WebGL2RenderingContext } | null {
+  const attempts: Array<{ fresh: boolean; attrs?: WebGLContextAttributes }> = [
+    {
+      fresh: false,
+      attrs: {
+        antialias: true,
+        alpha: true,
+        depth: true,
+        stencil: false,
+        powerPreference: 'high-performance',
+        failIfMajorPerformanceCaveat: false,
+      },
+    },
+    {
+      fresh: true,
+      attrs: {
+        antialias: false,
+        alpha: true,
+        depth: true,
+        stencil: false,
+        failIfMajorPerformanceCaveat: false,
+      },
+    },
+    {
+      fresh: true,
+      attrs: undefined,
+    },
+  ];
+
+  let activeCanvas = initialCanvas;
+  for (const attempt of attempts) {
+    if (attempt.fresh) {
+      activeCanvas = replaceCanvas();
+    }
+    try {
+      const gl = (
+        attempt.attrs
+          ? activeCanvas.getContext('webgl2', attempt.attrs)
+          : activeCanvas.getContext('webgl2')
+      ) as WebGL2RenderingContext | null;
+      if (gl && typeof gl.getSupportedExtensions === 'function') {
+        return { canvas: activeCanvas, gl };
+      }
+    } catch {
+      // Try next context configuration on a fresh canvas
+    }
+  }
+  return null;
+}
+
+async function probeWebGPUAdapter(): Promise<{ available: boolean; isFallback: boolean }> {
+  try {
+    const nav = navigator as Navigator & {
+      gpu?: {
+        requestAdapter: (options?: { powerPreference?: string }) => Promise<{
+          isFallbackAdapter?: boolean;
+        } | null>;
+      };
+    };
+    if (!nav.gpu || typeof nav.gpu.requestAdapter !== 'function') {
+      return { available: false, isFallback: false };
+    }
+    let adapter = await nav.gpu.requestAdapter({ powerPreference: 'high-performance' });
+    if (!adapter) {
+      adapter = await nav.gpu.requestAdapter();
+    }
+    if (!adapter) {
+      return { available: false, isFallback: false };
+    }
+    const adapterAny = adapter as {
+      isFallbackAdapter?: boolean;
+      info?: { isFallbackAdapter?: boolean };
+    };
+    return {
+      available: true,
+      isFallback: Boolean(adapterAny.info?.isFallbackAdapter ?? adapterAny.isFallbackAdapter),
+    };
+  } catch {
+    return { available: false, isFallback: false };
   }
 }
 
@@ -78,21 +164,66 @@ function createProceduralStudioEnvironmentScene(): THREE.Scene {
 }
 
 export async function createBrewingBadRenderer(
-  canvas: HTMLCanvasElement,
+  initialCanvas: HTMLCanvasElement,
+  replaceCanvas: () => HTMLCanvasElement,
   scene: THREE.Scene,
   camera: THREE.PerspectiveCamera,
   initialPreset: GraphicsPreset
 ): Promise<BrewingBadRendererBundle> {
-  const isSoftwareGl = detectSoftwareWebGL();
   const presetCfg = GRAPHICS_PRESETS[initialPreset] ?? GRAPHICS_PRESETS.HIGH;
 
-  const renderer = new THREE.WebGPURenderer({
-    canvas,
-    antialias: !isSoftwareGl,
-    powerPreference: 'high-performance',
-  });
+  let activeCanvas = initialCanvas;
+  let renderer: THREE.WebGPURenderer | null = null;
+  let isSoftwareGl = false;
 
-  await renderer.init();
+  // Step 1: Try native WebGPU ONLY if an adapter is confirmed available.
+  // If WebGPU throws after binding the canvas to 'webgpu', we swap to a fresh
+  // untouched canvas before WebGL2 fallback so getContext('webgl2') never returns null.
+  const gpuProbe = await probeWebGPUAdapter();
+  if (gpuProbe.available) {
+    let candidate: THREE.WebGPURenderer | null = null;
+    try {
+      candidate = new THREE.WebGPURenderer({
+        canvas: activeCanvas,
+        antialias: !gpuProbe.isFallback,
+        powerPreference: 'high-performance',
+      });
+      await candidate.init();
+      renderer = candidate;
+      isSoftwareGl = gpuProbe.isFallback;
+    } catch {
+      try {
+        candidate?.dispose();
+      } catch {
+        // Ignore partial init disposal failure
+      }
+      renderer = null;
+      // Crucial: replace potentially 'webgpu'-tainted canvas with a fresh canvas
+      activeCanvas = replaceCanvas();
+    }
+  }
+
+  // Step 2: Resilient WebGL2 Backend with explicitly validated non-null context
+  if (!renderer) {
+    const acquired = acquireWebGL2Context(activeCanvas, replaceCanvas);
+    if (!acquired) {
+      throw new Error(
+        'Neither WebGPU nor WebGL2 could be initialized in this browser context. Enable hardware acceleration or reload the tab.'
+      );
+    }
+    activeCanvas = acquired.canvas;
+    isSoftwareGl = inspectWebGL2SoftwareFlag(acquired.gl);
+
+    const webglRenderer = new THREE.WebGPURenderer({
+      canvas: activeCanvas,
+      context: acquired.gl,
+      forceWebGL: true,
+      antialias: !isSoftwareGl,
+      powerPreference: 'high-performance',
+    });
+    await webglRenderer.init();
+    renderer = webglRenderer;
+  }
 
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.08;
@@ -241,6 +372,7 @@ export async function createBrewingBadRenderer(
   return {
     renderer,
     renderPipeline,
+    canvas: activeCanvas,
     isSoftwareGl,
     backendName,
     renderFrame,
