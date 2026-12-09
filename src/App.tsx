@@ -159,17 +159,23 @@ export default function App() {
         openModal(activeModalRef.current === 'shop' ? 'none' : 'shop');
       } else if (activeModalRef.current === 'none') {
         if (lower === 'c') engine.toggleCabPeek();
-        else if (e.key === '1') engine.useStation('grinder', true);
-        else if (e.key === '2') engine.useStation('bunsen', true);
-        else if (e.key === '3') engine.useStation('milk', true);
-        else if (e.key === '4') engine.useStation('pipette', true);
-        else if (e.key === '5') engine.useStation('window', true);
+        else if (lower === 'e') {
+          e.preventDefault();
+          engine.executeSmartNextStep();
+        } else if (lower === 'q') {
+          e.preventDefault();
+          engine.cycleReagent();
+        } else if (e.key === '1') engine.useStation('grinder', false);
+        else if (e.key === '2') engine.useStation('bunsen', false);
+        else if (e.key === '3') engine.useStation('milk', false);
+        else if (e.key === '4') engine.useStation('pipette', false);
+        else if (e.key === '5') engine.useStation('window', false);
         else if (e.key === ' ') {
           e.preventDefault();
           if (curSnap.boilerActive) {
             engine.stopBoilerExtraction();
           } else {
-            engine.useStation('bunsen', true);
+            engine.useStation('bunsen', false);
           }
         }
       }
@@ -219,6 +225,7 @@ export default function App() {
             snap={snap}
             recipesOpen={recipesOpen}
             onUseStation={(st: StationId) => engineRef.current?.useStation(st)}
+            onSmartNextStep={() => engineRef.current?.executeSmartNextStep()}
             onSelectIngredient={(kind, val) => engineRef.current?.selectIngredient(kind, val)}
             onDumpCup={() => engineRef.current?.dumpCup()}
             onServeRunner={() => engineRef.current?.serveStreetRunnerThermos()}

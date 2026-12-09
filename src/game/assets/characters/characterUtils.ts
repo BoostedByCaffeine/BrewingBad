@@ -865,3 +865,90 @@ export function updateRigBlinkingAndBreath(parts: HumanoidRigParts, dt: number, 
   const breath = 1 + Math.sin(elapsed * 2.2) * 0.012;
   parts.torso.scale.set(breath, 1, breath);
 }
+
+// Reusable scratch vectors/matrices for zero-GC analytic 2-bone IK
+const _ikMatParentInv = new THREE.Matrix4();
+const _ikMatRootToParent = new THREE.Matrix4();
+const _ikTargetLocal = new THREE.Vector3();
+const _ikStart = new THREE.Vector3();
+const _ikToTarget = new THREE.Vector3();
+const _ikDir = new THREE.Vector3();
+const _ikPoleDir = new THREE.Vector3();
+const _ikSide = new THREE.Vector3();
+const _ikBendDir = new THREE.Vector3();
+const _ikUpperDir = new THREE.Vector3();
+const _ikLowerDir = new THREE.Vector3();
+const _ikDown = new THREE.Vector3(0, -1, 0);
+const _ikQuatUpper = new THREE.Quaternion();
+const _ikQuatLower = new THREE.Quaternion();
+const _ikQuatInvUpper = new THREE.Quaternion();
+
+export interface TwoBoneIKParams {
+  root: THREE.Object3D;
+  upperJoint: THREE.Object3D;
+  lowerJoint: THREE.Object3D;
+  upperLen: number;
+  lowerLen: number;
+  targetInRoot: THREE.Vector3;
+  poleInParent: THREE.Vector3;
+  bendSign: 1 | -1;
+}
+
+/**
+ * Exact analytic 2-bone IK solver orienting a shoulder/elbow or hip/knee chain (whose rest axis is -Y)
+ * so the hand/foot lands directly on `targetInRoot` (e.g. BMX handlebar grips, pedals, moped footboard).
+ */
+export function poseTwoBoneLimb(params: TwoBoneIKParams): void {
+  const { root, upperJoint, lowerJoint, upperLen, lowerLen, targetInRoot, poleInParent, bendSign } = params;
+  const parent = upperJoint.parent;
+  if (!parent) return;
+
+  root.updateMatrixWorld(true);
+  _ikMatParentInv.copy(parent.matrixWorld).invert();
+  _ikMatRootToParent.multiplyMatrices(_ikMatParentInv, root.matrixWorld);
+  _ikTargetLocal.copy(targetInRoot).applyMatrix4(_ikMatRootToParent);
+
+  _ikStart.copy(upperJoint.position);
+  _ikToTarget.subVectors(_ikTargetLocal, _ikStart);
+  const rawDist = _ikToTarget.length();
+  const minDist = Math.abs(upperLen - lowerLen) + 0.012;
+  const maxDist = upperLen + lowerLen - 0.008;
+  const dist = Math.max(minDist, Math.min(maxDist, rawDist));
+
+  if (rawDist > 1e-5) {
+    _ikDir.copy(_ikToTarget).divideScalar(rawDist);
+  } else {
+    _ikDir.set(0, -1, 0);
+  }
+
+  // Orthogonalize pole hint relative to target ray
+  _ikPoleDir.copy(poleInParent);
+  const dotPole = _ikPoleDir.dot(_ikDir);
+  _ikPoleDir.addScaledVector(_ikDir, -dotPole);
+  if (_ikPoleDir.lengthSq() < 1e-6) {
+    _ikPoleDir.set(0, 0, bendSign);
+    _ikPoleDir.addScaledVector(_ikDir, -_ikPoleDir.dot(_ikDir));
+  }
+  _ikPoleDir.normalize();
+
+  // Law of cosines for shoulder/hip lift angle
+  const cosAlpha = Math.max(-1, Math.min(1, (upperLen * upperLen + dist * dist - lowerLen * lowerLen) / (2 * upperLen * dist)));
+  const sinAlpha = Math.sqrt(Math.max(0, 1 - cosAlpha * cosAlpha));
+
+  // Upper bone direction in parent space
+  _ikBendDir.copy(_ikPoleDir).multiplyScalar(sinAlpha);
+  _ikUpperDir.copy(_ikDir).multiplyScalar(cosAlpha).add(_ikBendDir).normalize();
+
+  // Elbow world-in-parent position -> lower bone direction in parent space
+  _ikSide.copy(_ikStart).addScaledVector(_ikUpperDir, upperLen);
+  _ikLowerDir.subVectors(_ikTargetLocal, _ikSide).normalize();
+
+  _ikQuatUpper.setFromUnitVectors(_ikDown, _ikUpperDir);
+  upperJoint.quaternion.copy(_ikQuatUpper);
+
+  _ikQuatInvUpper.copy(_ikQuatUpper).invert();
+  _ikLowerDir.applyQuaternion(_ikQuatInvUpper).normalize();
+  _ikQuatLower.setFromUnitVectors(_ikDown, _ikLowerDir);
+  lowerJoint.quaternion.copy(_ikQuatLower);
+}
+

@@ -15,9 +15,9 @@ export class StreetRunners {
   private turfReward = 0;
   private nextSpawnTimer = 38;
 
-  private readonly startPos = new THREE.Vector3(3.6, 0, 7.2);
-  private readonly windowPos = new THREE.Vector3(2.85, 0, 1.42);
-  private readonly departPos = new THREE.Vector3(4.2, 0, -7.8);
+  private readonly startPos = new THREE.Vector3(3.25, 0, -2.8);
+  private readonly windowPos = new THREE.Vector3(2.95, 0, 0.28);
+  private readonly departPos = new THREE.Vector3(3.8, 0, 6.5);
 
   isActive(): boolean {
     return this.state === 'arriving' || this.state === 'waiting';
@@ -47,7 +47,7 @@ export class StreetRunners {
     this.runnerId = id;
     this.activeRig = id === 'batcher' ? createBatcherRig() : createSkinnyLatteRig();
     this.activeRig.group.position.copy(this.startPos);
-    this.activeRig.group.rotation.y = Math.PI; // Ride forward along -Z
+    this.activeRig.group.rotation.y = 0; // Ride forward along +Z across the serving window
     this.activeRig.setRideState('arriving');
     this.activeRig.setThermosCount(0);
     this.group.add(this.activeRig.group);
@@ -103,23 +103,23 @@ export class StreetRunners {
 
     if (this.activeRig) {
       if (this.state === 'arriving') {
-        this.activeRig.group.position.lerp(this.windowPos, 1 - Math.exp(-3.2 * dt));
-        if (this.activeRig.group.position.distanceTo(this.windowPos) < 0.12) {
+        this.activeRig.group.position.lerp(this.windowPos, 1 - Math.exp(-4.2 * dt));
+        if (this.activeRig.group.position.distanceTo(this.windowPos) < 0.14) {
           this.state = 'waiting';
           this.activeRig.setRideState('window_idle');
-          this.activeRig.group.rotation.y = -Math.PI / 2;
+          this.activeRig.group.rotation.y = -Math.PI * 0.34;
         }
       } else if (this.state === 'waiting') {
         this.timeRemaining -= dt;
         if (this.timeRemaining <= 0) {
           this.state = 'departing';
           this.activeRig.setRideState('departing');
-          this.activeRig.group.rotation.y = Math.PI;
+          this.activeRig.group.rotation.y = 0;
           this.nextSpawnTimer = 46;
         }
       } else if (this.state === 'departing') {
-        this.activeRig.group.rotation.y = Math.PI;
-        this.activeRig.group.position.lerp(this.departPos, 1 - Math.exp(-2.8 * dt));
+        this.activeRig.group.rotation.y = 0;
+        this.activeRig.group.position.lerp(this.departPos, 1 - Math.exp(-3.0 * dt));
         if (this.activeRig.group.position.distanceTo(this.departPos) < 0.4) {
           this.clear();
           return justSpawned;

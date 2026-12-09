@@ -16,6 +16,28 @@ export interface AnimatedGenericCustomer {
   dispose: () => void;
 }
 
+function makeContouredTorsoShell(
+  s: number,
+  bulk: number,
+  radialOffset: number,
+  phiStart: number,
+  phiLength: number,
+  mat: THREE.Material
+): THREE.Mesh {
+  const pts = [
+    new THREE.Vector2((0.145 + radialOffset) * bulk, 0.025 * s),
+    new THREE.Vector2((0.156 + radialOffset) * bulk, 0.13 * s),
+    new THREE.Vector2((0.172 + radialOffset) * bulk, 0.27 * s),
+    new THREE.Vector2((0.184 + radialOffset) * bulk, 0.42 * s),
+    new THREE.Vector2((0.158 + radialOffset) * bulk, 0.485 * s),
+  ];
+  const geo = new THREE.LatheGeometry(pts, 16, phiStart, phiLength);
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.scale.set(1.13, 1, 0.72);
+  mesh.castShadow = true;
+  return mesh;
+}
+
 function addLayeredOutfit(parts: HumanoidRigParts, palette: WardrobePalette): void {
   const s = palette.heightScale;
   const bulk = palette.torsoBulk;
@@ -34,13 +56,8 @@ function addLayeredOutfit(parts: HumanoidRigParts, palette: WardrobePalette): vo
   const metalSnapMat = new THREE.MeshStandardMaterial({ color: 0xc2b280, roughness: 0.3, metalness: 0.85 });
 
   if (palette.outfitStyle === 'flannel_open' || palette.outfitStyle === 'work_jacket') {
-    // Contoured inner henley/tee arc framed cleanly inside open jacket
-    const teeArc = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.182 * bulk, 0.158 * bulk, 0.44 * s, 14, 1, false, -0.34, 0.68),
-      innerTeeMat
-    );
-    teeArc.scale.set(1.13, 1, 0.71);
-    teeArc.position.set(0, 0.245 * s, 0.004);
+    // Contoured inner tee layer cleanly offset +0.007m outside base torso (zero z-fighting)
+    const teeArc = makeContouredTorsoShell(s, bulk, 0.007, -0.42, 0.84, innerTeeMat);
     parts.torso.add(teeArc);
 
     const lapelMat = palette.outfitStyle === 'work_jacket'
@@ -53,85 +70,57 @@ function addLayeredOutfit(parts: HumanoidRigParts, palette: WardrobePalette): vo
           repeatY: 3,
         });
 
-    // Contoured open jacket shells wrapping smoothly around ribcage and sides
-    const shellL = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.193 * bulk, 0.168 * bulk, 0.44 * s, 16, 1, false, -Math.PI * 0.56, Math.PI * 0.38),
-      lapelMat
-    );
-    shellL.scale.set(1.14, 1, 0.72);
-    shellL.position.set(0, 0.24 * s, 0.005);
-    shellL.castShadow = true;
-
-    const shellR = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.193 * bulk, 0.168 * bulk, 0.44 * s, 16, 1, false, Math.PI * 0.18, Math.PI * 0.38),
-      lapelMat
-    );
-    shellR.scale.set(1.14, 1, 0.72);
-    shellR.position.set(0, 0.24 * s, 0.005);
-    shellR.castShadow = true;
-    parts.torso.add(shellL, shellR);
+    // Contoured open jacket shell wrapping seamlessly around back & sides (+0.015m clearance)
+    const jacketShell = makeContouredTorsoShell(s, bulk, 0.015, 0.34, Math.PI * 2 - 0.68, lapelMat);
+    parts.torso.add(jacketShell);
 
     for (const side of [-1, 1]) {
       const pocket = new THREE.Mesh(new THREE.BoxGeometry(0.062, 0.068, 0.014), lapelMat);
-      pocket.position.set(side * 0.118 * bulk, 0.33 * s, 0.118 * bulk);
+      pocket.position.set(side * 0.125 * bulk, 0.33 * s, 0.132 * bulk);
       pocket.rotation.y = side * 0.42;
 
       const button = new THREE.Mesh(new THREE.CylinderGeometry(0.0075, 0.0075, 0.007, 8), metalSnapMat);
       button.rotation.x = Math.PI / 2;
-      button.position.set(side * 0.118 * bulk, 0.35 * s, 0.128 * bulk);
+      button.position.set(side * 0.125 * bulk, 0.35 * s, 0.142 * bulk);
 
-      // Folded jacket collar wings
       const collarWing = new THREE.Mesh(new THREE.BoxGeometry(0.064, 0.044, 0.024), lapelMat);
-      collarWing.position.set(side * 0.066, 0.495 * s, 0.088);
+      collarWing.position.set(side * 0.068, 0.495 * s, 0.095);
       collarWing.rotation.set(0.28, side * 0.36, side * -0.2);
 
       parts.torso.add(pocket, button, collarWing);
     }
   } else if (palette.outfitStyle === 'denim_vest') {
-    // Contoured sleeveless denim/utility vest wrapping torso seamlessly
-    const vestShellL = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.194 * bulk, 0.17 * bulk, 0.45 * s, 16, 1, false, -Math.PI * 0.92, Math.PI * 0.76),
-      outerMat
-    );
-    vestShellL.scale.set(1.14, 1, 0.73);
-    vestShellL.position.set(0, 0.24 * s, 0.002);
-    const vestShellR = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.194 * bulk, 0.17 * bulk, 0.45 * s, 16, 1, false, Math.PI * 0.16, Math.PI * 0.76),
-      outerMat
-    );
-    vestShellR.scale.set(1.14, 1, 0.73);
-    vestShellR.position.set(0, 0.24 * s, 0.002);
-    parts.torso.add(vestShellL, vestShellR);
+    // Contoured sleeveless denim/utility vest matching exact ribcage profile (+0.014m)
+    const vestShell = makeContouredTorsoShell(s, bulk, 0.014, 0.3, Math.PI * 2 - 0.6, outerMat);
+    parts.torso.add(vestShell);
 
     for (const side of [-1, 1]) {
       for (let b = 0; b < 3; b++) {
         const snap = new THREE.Mesh(new THREE.CylinderGeometry(0.007, 0.007, 0.008, 8), metalSnapMat);
         snap.rotation.x = Math.PI / 2;
-        snap.position.set(side * 0.064 * bulk, (0.14 + b * 0.11) * s, 0.135 * bulk);
+        snap.position.set(side * 0.068 * bulk, (0.14 + b * 0.11) * s, 0.145 * bulk);
         parts.torso.add(snap);
       }
     }
   } else if (palette.outfitStyle === 'hoodie') {
-    // Draped back hood + contoured front kangaroo pocket + drawstrings
     const hood = new THREE.Mesh(new THREE.SphereGeometry(0.122, 14, 10), outerMat);
     hood.scale.set(1.18, 0.56, 0.84);
     hood.position.set(0, 0.46 * s, -0.112);
     const pocket = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.184 * bulk, 0.176 * bulk, 0.125, 14, 1, false, -0.68, 1.36),
+      new THREE.CylinderGeometry(0.188 * bulk, 0.178 * bulk, 0.125, 14, 1, false, -0.68, 1.36),
       outerMat
     );
     pocket.scale.set(1.14, 1, 0.74);
-    pocket.position.set(0, 0.11 * s, 0.008);
+    pocket.position.set(0, 0.11 * s, 0.01);
     parts.torso.add(hood, pocket);
   } else {
-    // Henley button placket + chest patch pocket
     const placket = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.16, 0.015), outerMat);
-    placket.position.set(0, 0.4 * s, 0.142 * bulk);
+    placket.position.set(0, 0.4 * s, 0.146 * bulk);
     parts.torso.add(placket);
     for (let b = 0; b < 3; b++) {
       const btn = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, 0.008, 8), metalSnapMat);
       btn.rotation.x = Math.PI / 2;
-      btn.position.set(0, (0.35 + b * 0.045) * s, 0.152 * bulk);
+      btn.position.set(0, (0.35 + b * 0.045) * s, 0.156 * bulk);
       parts.torso.add(btn);
     }
   }

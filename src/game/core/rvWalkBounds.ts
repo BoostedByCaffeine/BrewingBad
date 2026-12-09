@@ -22,15 +22,19 @@ export const RV_WALK_LIMITS = {
   minX: -0.88,
   maxX: 0.88,
   minZ: -0.64,
-  maxZ: 2.68,
+  maxZ: 2.42,
   // Right serving counter occupies x > 0.36 when z < 0.54
   rightCounterMaxX: 0.36,
   rightCounterMaxZ: 0.54,
+  // Rear clandestine lab aisle: left steel shelving (x < -0.5) & right fridge/bunk (x > 0.44)
+  rearAisleStartZ: 0.58,
+  rearAisleMinX: -0.5,
+  rearAisleMaxX: 0.44,
 };
 
 /**
  * Clamps player foot coordinates (x, z) inside the walkable RV cabin floor without clipping
- * into exterior walls, front lab workbench, or the right serving counter.
+ * into exterior walls, front lab workbench, right serving counter, or rear lab shelves/bunk.
  */
 export function clampRVPlayerPosition(x: number, z: number): { x: number; z: number } {
   let cx = Math.max(RV_WALK_LIMITS.minX, Math.min(RV_WALK_LIMITS.maxX, x));
@@ -45,6 +49,11 @@ export function clampRVPlayerPosition(x: number, z: number): { x: number; z: num
     } else {
       cz = RV_WALK_LIMITS.rightCounterMaxZ;
     }
+  }
+
+  // Keep player centered in the rear clandestine lab walkway between shelves & bunk
+  if (cz > RV_WALK_LIMITS.rearAisleStartZ) {
+    cx = Math.max(RV_WALK_LIMITS.rearAisleMinX, Math.min(RV_WALK_LIMITS.rearAisleMaxX, cx));
   }
 
   return { x: cx, z: cz };

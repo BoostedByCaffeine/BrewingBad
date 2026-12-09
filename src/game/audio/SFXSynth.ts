@@ -115,6 +115,16 @@ export class SFXSynth {
     });
   }
 
+  playSweetSpotChime(): void {
+    this.tone(880, 1174.66, 0.14, 'sine', 0.17, 0);
+    this.tone(1318.51, 1318.51, 0.18, 'triangle', 0.14, 0.06);
+  }
+
+  playOverheatWarning(): void {
+    this.tone(620, 520, 0.08, 'sawtooth', 0.16, 0);
+    this.tone(620, 480, 0.1, 'sawtooth', 0.18, 0.11);
+  }
+
   playVictoryFanfare(): void {
     const notes = [440, 554.37, 659.25, 880];
     notes.forEach((f, idx) => {

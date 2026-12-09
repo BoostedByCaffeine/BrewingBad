@@ -6,6 +6,7 @@ import {
   createRivetedHullPBRMaterial,
   createWoodPBRMaterial,
 } from '../core/ProceduralPBRFactory';
+import { buildRVRearLabCabin } from './RVRearLabCabin';
 
 export class RVInterior {
   public readonly group = new THREE.Group();
@@ -210,10 +211,27 @@ export class RVInterior {
     rightRearPillar.position.set(1.26, 1.62, 1.96);
     this.group.add(rightFrontPillar, rightRearPillar);
 
-    // Interior right wall wood trim around pillars
+    // Interior right wall walnut paneling around front pillar, serving window, and full rear cabin
     const rightInnerFront = new THREE.Mesh(new THREE.BoxGeometry(0.03, 2.1, 2.38), woodMat);
     rightInnerFront.position.set(1.19, 1.56, -2.23);
-    this.group.add(rightInnerFront);
+    const rightInnerRear = new THREE.Mesh(new THREE.BoxGeometry(0.035, 2.14, 2.56), woodMat);
+    rightInnerRear.position.set(1.19, 1.57, 1.94);
+    const rightInnerLowerWin = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.64, 1.72), woodMat);
+    rightInnerLowerWin.position.set(1.19, 0.82, -0.14);
+    const rightInnerUpperWin = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.52, 1.72), woodMat);
+    rightInnerUpperWin.position.set(1.19, 2.4, -0.14);
+    this.group.add(rightInnerFront, rightInnerRear, rightInnerLowerWin, rightInnerUpperWin);
+
+    // Clandestine RV Rear Lab Cabin (shelves, bean sacks, carboy, mini-fridge, camper bunk, wheel-well boxes)
+    const rearLabCabin = buildRVRearLabCabin({
+      woodMat,
+      darkWoodMat,
+      counterTopMat,
+      chromeMat,
+      darkMetalMat,
+      rubberMat,
+    });
+    this.group.add(rearLabCabin);
 
     // Bounder exterior stripes on right hull
     const stripeR1 = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.14, 6.74), stripeOrangeMat);

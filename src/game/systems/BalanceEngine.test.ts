@@ -10,7 +10,8 @@ import {
   evaluateShopAttraction,
 } from '../ai/rivalCompetition';
 import { clampRVPlayerPosition, computeYawPitchToTarget, RV_WALK_LIMITS } from '../core/rvWalkBounds';
-import { resolveBubbleOverlaps } from '../../ui/bubbleLayout';
+import { getHudExclusionRects, resolveBubbleOverlaps } from '../../ui/bubbleLayout';
+import { classifyBoilerZone, computeBoilerHeatRate, computeNextBrewStep } from './brewAdvisor';
 import type { ActiveCustomerSnapshot, CupDraft, ProjectedBubble } from '../types';
 
 test('BalanceEngine payout multiplier checkpoints match specification', () => {
@@ -396,5 +397,204 @@ test('Smart 2D bubble layout separates colliding customer, runner, rival, and sp
     }
   }
 });
+
+test('Bubble layout pushes projected cards completely clear of top-left and top-right HUD panels', () => {
+  const vw = 1440;
+  const vh = 900;
+  const trapped: ProjectedBubble[] = [
+    { id: 'tl', kind: 'customer', x: 140, y: 150, visible: true, title: 'Dusty Ray', subtitle: 'Chili-P Drip' },
+    { id: 'tr', kind: 'rival', x: 1280, y: 110, visible: true, title: 'Krazy Cake', subtitle: '$1 Promo' },
+  ];
+
+  const resolved = resolveBubbleOverlaps(trapped, vw, vh);
+  const exclusions = getHudExclusionRects(vw);
+  const sizes: Record<ProjectedBubble['kind'], { w: number; h: number }> = {
+    customer: { w: 236, h: 108 },
+    runner: { w: 224, h: 78 },
+    rival: { w: 210, h: 72 },
+    sprout: { w: 176, h: 66 },
+    empty: { w: 160, h: 56 },
+  };
+
+  for (const b of resolved) {
+    const s = sizes[b.kind];
+    const left = b.x - s.w / 2;
+    const right = b.x + s.w / 2;
+    const top = b.y - s.h;
+    const bottom = b.y;
+    for (const ex of exclusions) {
+      const ox = Math.min(right, ex.right) - Math.max(left, ex.left);
+      const oy = Math.min(bottom, ex.bottom) - Math.max(top, ex.top);
+      assert.equal(ox > 0 && oy > 0, false, `Bubble ${b.id} still overlaps HUD exclusion box`);
+    }
+  }
+});
+
+test('Brew advisor guides grind -> boil -> milk -> reagent -> edible -> serve and slows boiler in sweet spot', () => {
+  const emptyCup: CupDraft = {
+    bean: null,
+    doubleShot: false,
+    water: null,
+    brewed: false,
+    brewTempC: 72,
+    burntSludge: false,
+    milk: 'none',
+    reagent: 'none',
+    reagentDrops: 0,
+    edible: null,
+  };
+  const regularCustomer: ActiveCustomerSnapshot = {
+    id: 'cust-1',
+    name: 'Dusty Ray',
+    archetype: 'generic',
+    recipeId: 'blue_crema_latte',
+    recipeName: 'Blue Crema Latte',
+    requiredMinPurity: 85,
+    forbidsChiliP: false,
+    wantsEdible: 'chili_brownie',
+    patience: 80,
+    maxPatience: 100,
+    isBoss: false,
+    isRare: false,
+    status: 'waiting',
+    stepIcons: [],
+  };
+  const inventory = createDefaultSave().inventory;
+  inventory.blue_syrup = 10;
+  inventory.chili_brownie = 5;
+  const unlockedItems = ['bulk_roast', 'cartel_reserve', 'blue_syrup', 'chili_brownie'];
+
+  const warmRate = computeBoilerHeatRate(82, 92, 96, false);
+  const sweetRate = computeBoilerHeatRate(94, 92, 96, false);
+  assert.ok(sweetRate < warmRate * 0.7);
+  assert.equal(classifyBoilerZone(true, 94, 92, 96), 'sweet');
+  assert.equal(classifyBoilerZone(true, 97.5, 92, 96), 'danger');
+
+  const s1 = computeNextBrewStep({
+    cup: emptyCup,
+    boilerActive: false,
+    boilerTempC: 72,
+    sweetMin: 92,
+    sweetMax: 96,
+    activeCustomer: regularCustomer,
+    inventory,
+    unlockedItems,
+    runnerActive: false,
+  });
+  assert.equal(s1.nextStation, 'grinder');
+
+  const s2Start = computeNextBrewStep({
+    cup: { ...emptyCup, bean: 'cartel_reserve' },
+    boilerActive: false,
+    boilerTempC: 72,
+    sweetMin: 92,
+    sweetMax: 96,
+    activeCustomer: regularCustomer,
+    inventory,
+    unlockedItems,
+    runnerActive: false,
+  });
+  assert.equal(s2Start.nextStation, 'bunsen');
+
+  const s2Sweet = computeNextBrewStep({
+    cup: { ...emptyCup, bean: 'cartel_reserve' },
+    boilerActive: true,
+    boilerTempC: 94.2,
+    sweetMin: 92,
+    sweetMax: 96,
+    activeCustomer: regularCustomer,
+    inventory,
+    unlockedItems,
+    runnerActive: false,
+  });
+  assert.equal(s2Sweet.nextStation, 'bunsen');
+  assert.match(s2Sweet.actionLabel, /Pull/i);
+
+  const brewedCup: CupDraft = { ...emptyCup, bean: 'cartel_reserve', brewed: true, brewTempC: 94 };
+  const s3Milk = computeNextBrewStep({
+    cup: brewedCup,
+    boilerActive: false,
+    boilerTempC: 94,
+    sweetMin: 92,
+    sweetMax: 96,
+    activeCustomer: regularCustomer,
+    inventory,
+    unlockedItems,
+    runnerActive: false,
+  });
+  assert.equal(s3Milk.nextStation, 'milk');
+
+  const s4Pipette = computeNextBrewStep({
+    cup: { ...brewedCup, milk: 'whole_milk' },
+    boilerActive: false,
+    boilerTempC: 94,
+    sweetMin: 92,
+    sweetMax: 96,
+    activeCustomer: regularCustomer,
+    inventory,
+    unlockedItems,
+    runnerActive: false,
+  });
+  assert.equal(s4Pipette.nextStation, 'pipette');
+
+  const s5Edible = computeNextBrewStep({
+    cup: { ...brewedCup, milk: 'whole_milk', reagent: 'blue_syrup', reagentDrops: 2 },
+    boilerActive: false,
+    boilerTempC: 94,
+    sweetMin: 92,
+    sweetMax: 96,
+    activeCustomer: regularCustomer,
+    inventory,
+    unlockedItems,
+    runnerActive: false,
+  });
+  assert.equal(s5Edible.nextStation, 'edibles');
+
+  const s6Serve = computeNextBrewStep({
+    cup: {
+      ...brewedCup,
+      milk: 'whole_milk',
+      reagent: 'blue_syrup',
+      reagentDrops: 2,
+      edible: 'chili_brownie',
+    },
+    boilerActive: false,
+    boilerTempC: 94,
+    sweetMin: 92,
+    sweetMax: 96,
+    activeCustomer: regularCustomer,
+    inventory,
+    unlockedItems,
+    runnerActive: false,
+  });
+  assert.equal(s6Serve.nextStation, 'window');
+
+  const sDump = computeNextBrewStep({
+    cup: { ...brewedCup, burntSludge: true },
+    boilerActive: false,
+    boilerTempC: 100,
+    sweetMin: 92,
+    sweetMax: 96,
+    activeCustomer: regularCustomer,
+    inventory,
+    unlockedItems,
+    runnerActive: false,
+  });
+  assert.equal(sDump.nextStation, 'dump');
+});
+
+test('RV rear lab aisle clamps X clear of shelves, mini-fridge, and camper bunk', () => {
+  const rearLeft = clampRVPlayerPosition(-1.2, 1.8);
+  assert.equal(rearLeft.x, RV_WALK_LIMITS.rearAisleMinX);
+  assert.equal(rearLeft.z, 1.8);
+
+  const rearRight = clampRVPlayerPosition(1.2, 2.2);
+  assert.equal(rearRight.x, RV_WALK_LIMITS.rearAisleMaxX);
+  assert.equal(rearRight.z, 2.2);
+
+  const rearWall = clampRVPlayerPosition(0, 4.0);
+  assert.equal(rearWall.z, RV_WALK_LIMITS.maxZ);
+});
+
 
 

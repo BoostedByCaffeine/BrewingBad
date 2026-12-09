@@ -253,6 +253,9 @@ export interface GameSnapshot {
   krazyPromoActive: boolean;
   rivalSalesCount: number;
   customersPoached: number;
+  nextStepStation: StationId | 'dump' | null;
+  nextStepLabel: string;
+  boilerZone: 'idle' | 'heating' | 'sweet' | 'danger' | 'burnt';
   fps: number;
   rendererBackend: 'WebGPU' | 'WebGL2';
 }

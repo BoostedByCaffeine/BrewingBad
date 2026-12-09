@@ -10,6 +10,7 @@ import { getRecipeById } from './data/recipes';
 import { getTerritoryById } from './data/territories';
 import { STEREO_STATIONS, UPGRADES } from './data/upgrades';
 import { BalanceEngine } from './systems/BalanceEngine';
+import { classifyBoilerZone, computeBoilerHeatRate, computeNextBrewStep } from './systems/brewAdvisor';
 import { TutorialManager } from './systems/TutorialManager';
 import { WorldComposer } from './scene/WorldComposer';
 import { Stage1Desert } from './scene/backdrops/Stage1Desert';
@@ -122,6 +123,8 @@ export class GameEngine {
   private boilerActive = false;
   private boilerTempC = 72;
   private boilerDebuffRemaining = 0;
+  private boilerSweetCuePlayed = false;
+  private boilerOverheatCuePlayed = false;
   private hypeFrenzyRemaining = 0;
   private streak = 0;
   private shiftCupsServed = 0;
@@ -168,6 +171,8 @@ export class GameEngine {
 
   // Reusable scratch vectors (Zero GC inside render loop)
   private readonly _projVec = new THREE.Vector3();
+  private readonly _camForward = new THREE.Vector3();
+  private readonly _toTarget = new THREE.Vector3();
   private readonly _camTargetPos = new THREE.Vector3();
   private readonly _camTargetLook = new THREE.Vector3();
   private readonly _windowAnchor = new THREE.Vector3(1.22, 1.56, -0.05);
@@ -748,8 +753,54 @@ export class GameEngine {
       this.selectedMilk = value as MilkId;
     } else if (kind === 'reagent') {
       this.selectedReagent = value as ReagentId;
+      this.walterRig.setReagentHint(this.selectedReagent);
     }
     this.emitSnapshot();
+  }
+
+  cycleReagent(): void {
+    if (this.phase !== 'playing' || this.modalPauseLock || this.dialogueModeA) return;
+    const options: ReagentId[] = this.save.unlockedItems.includes('blue_syrup')
+      ? ['chili_p', 'blue_syrup', 'none']
+      : ['chili_p', 'none'];
+    const idx = options.indexOf(this.selectedReagent);
+    const next = options[(idx + 1) % options.length];
+    this.selectedReagent = next;
+    this.walterRig.setReagentHint(next);
+    this.audio.getSfx()?.playClick();
+    this.emitSnapshot();
+  }
+
+  executeSmartNextStep(): void {
+    if (this.phase !== 'playing' || this.modalPauseLock || this.dialogueModeA) return;
+    const bounds = BalanceEngine.getSweetSpotBounds(this.save.companions);
+    const advice = computeNextBrewStep({
+      cup: this.cup,
+      boilerActive: this.boilerActive,
+      boilerTempC: this.boilerTempC,
+      sweetMin: bounds.min,
+      sweetMax: bounds.max,
+      activeCustomer: this.customerQueue.getActiveSnapshot(),
+      inventory: this.save.inventory,
+      unlockedItems: this.save.unlockedItems,
+      runnerActive: this.streetRunners.isActive(),
+    });
+
+    if (advice.nextStation === 'dump') {
+      this.dumpCup();
+      return;
+    }
+    if (advice.nextStation === 'pipette' && advice.recommendedReagent && this.selectedReagent !== advice.recommendedReagent) {
+      this.selectedReagent = advice.recommendedReagent;
+      this.walterRig.setReagentHint(this.selectedReagent);
+    }
+    if (advice.nextStation === 'window' && !this.customerQueue.getActive() && this.streetRunners.isActive()) {
+      this.serveStreetRunnerThermos();
+      return;
+    }
+    if (advice.nextStation) {
+      this.useStation(advice.nextStation, false);
+    }
   }
 
   useStation(station: StationId, glideCamera = false): void {
@@ -794,6 +845,8 @@ export class GameEngine {
       if (!this.boilerActive) {
         this.boilerActive = true;
         this.boilerTempC = 72;
+        this.boilerSweetCuePlayed = false;
+        this.boilerOverheatCuePlayed = false;
         this.particles.setBoilerActive(true);
         this.audio.getSfx()?.playBunsenIgnite();
       } else {
@@ -1612,10 +1665,20 @@ export class GameEngine {
         this.boilerDebuffRemaining = Math.max(0, this.boilerDebuffRemaining - simDt);
       }
 
-      // Bunsen boiler heating ramp
+      // Bunsen boiler gentler skill-based heating curve + audio sweet-spot & burn telegraphs
       if (this.boilerActive) {
-        const speedMult = this.boilerDebuffRemaining > 0 ? 0.7 : 1.0;
-        this.boilerTempC += 11.5 * speedMult * simDt;
+        const bounds = BalanceEngine.getSweetSpotBounds(this.save.companions);
+        const rate = computeBoilerHeatRate(this.boilerTempC, bounds.min, bounds.max, this.boilerDebuffRemaining > 0);
+        this.boilerTempC += rate * simDt;
+        const zone = classifyBoilerZone(true, this.boilerTempC, bounds.min, bounds.max);
+        if (zone === 'sweet' && !this.boilerSweetCuePlayed) {
+          this.boilerSweetCuePlayed = true;
+          this.audio.getSfx()?.playSweetSpotChime();
+        }
+        if (zone === 'danger' && !this.boilerOverheatCuePlayed) {
+          this.boilerOverheatCuePlayed = true;
+          this.audio.getSfx()?.playOverheatWarning();
+        }
         if (this.boilerTempC >= 103.5) {
           this.stopBoilerExtraction();
         }
@@ -1662,14 +1725,29 @@ export class GameEngine {
       }
     }
 
-    // 3. Update 3D Scene Animations & Highlights
+    // 3. Update 3D Scene Animations & Smart Next-Step Highlights
+    const activeCustSnap = this.customerQueue.getActiveSnapshot();
+    const sweetBounds = BalanceEngine.getSweetSpotBounds(this.save.companions);
+    const liveAdvice = computeNextBrewStep({
+      cup: this.cup,
+      boilerActive: this.boilerActive,
+      boilerTempC: this.boilerTempC,
+      sweetMin: sweetBounds.min,
+      sweetMax: sweetBounds.max,
+      activeCustomer: activeCustSnap,
+      inventory: this.save.inventory,
+      unlockedItems: this.save.unlockedItems,
+      runnerActive: this.streetRunners.isActive(),
+    });
     const tutHighlight = this.tutorial.getHighlightStation();
-    this.grinder.setHighlight(tutHighlight === 'grinder' || this.hoveredStation === 'grinder');
-    this.bunsen.setHighlight(tutHighlight === 'bunsen' || this.hoveredStation === 'bunsen');
-    this.pipette.setMilkHighlight(tutHighlight === 'milk' || this.hoveredStation === 'milk');
-    this.pipette.setPipetteHighlight(tutHighlight === 'pipette' || this.hoveredStation === 'pipette');
-    this.edibles.setHighlight(this.hoveredStation === 'edibles');
-    this.rv.setWindowHighlight(tutHighlight === 'window' || this.hoveredStation === 'window' || this.cup.brewed);
+    const smartTarget = tutHighlight ?? (liveAdvice.nextStation !== 'dump' ? liveAdvice.nextStation : null);
+
+    this.grinder.setHighlight(smartTarget === 'grinder' || this.hoveredStation === 'grinder');
+    this.bunsen.setHighlight(smartTarget === 'bunsen' || this.hoveredStation === 'bunsen' || this.boilerActive);
+    this.pipette.setMilkHighlight(smartTarget === 'milk' || this.hoveredStation === 'milk');
+    this.pipette.setPipetteHighlight(smartTarget === 'pipette' || this.hoveredStation === 'pipette');
+    this.edibles.setHighlight(smartTarget === 'edibles' || this.hoveredStation === 'edibles');
+    this.rv.setWindowHighlight(smartTarget === 'window' || this.hoveredStation === 'window');
 
     this.bunsen.setState(this.boilerActive, this.boilerTempC);
     this.worldComposer.update(dt, this.elapsed);
@@ -1679,11 +1757,9 @@ export class GameEngine {
     this.bunsen.update(dt, this.elapsed);
     this.pipette.update(dt, this.elapsed);
     this.edibles.update(dt, this.elapsed);
-    this.walterRig.update(dt, this.elapsed);
-    const activeCustSnap = this.customerQueue.getActiveSnapshot();
+    this.walterRig.update(dt, this.elapsed, this.boilerActive);
     const activeRecipe = activeCustSnap ? getRecipeById(activeCustSnap.recipeId) : null;
     const milkKey: MilkId = this.selectedMilk !== 'none' ? this.selectedMilk : 'whole_milk';
-    const sweetBounds = BalanceEngine.getSweetSpotBounds(this.save.companions);
     this.jesseController.update({
       dt,
       elapsed: this.elapsed,
@@ -1729,6 +1805,29 @@ export class GameEngine {
     }
   }
 
+  private projectWorldPoint(
+    worldPos: THREE.Vector3,
+    rect: DOMRect
+  ): { x: number; y: number; visible: boolean } {
+    this.camera.getWorldDirection(this._camForward);
+    this._toTarget.subVectors(worldPos, this.camera.position);
+    const dot = this._toTarget.dot(this._camForward);
+    if (dot <= 0.15) {
+      return { x: -999, y: -999, visible: false };
+    }
+    this._projVec.copy(worldPos).project(this.camera);
+    const inFrustum =
+      this._projVec.z >= -1 &&
+      this._projVec.z <= 1 &&
+      this._projVec.x >= -1.08 &&
+      this._projVec.x <= 1.08 &&
+      this._projVec.y >= -1.08 &&
+      this._projVec.y <= 1.08;
+    const x = (this._projVec.x * 0.5 + 0.5) * rect.width;
+    const y = (-this._projVec.y * 0.5 + 0.5) * rect.height;
+    return { x, y, visible: inFrustum };
+  }
+
   private emitProjections(): void {
     const rect = this.canvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
@@ -1737,84 +1836,80 @@ export class GameEngine {
     // Active Customer Head Order Bubble
     const cust = this.customerQueue.getActiveSnapshot();
     if (cust && this.customerQueue.getHeadWorldPosition(this._projVec)) {
-      this._projVec.project(this.camera);
-      const visible = this._projVec.z >= -1 && this._projVec.z <= 1;
-      const x = (this._projVec.x * 0.5 + 0.5) * rect.width;
-      const y = (-this._projVec.y * 0.5 + 0.5) * rect.height;
-      bubbles.push({
-        id: 'customer-bubble',
-        kind: 'customer',
-        x: Math.max(150, Math.min(rect.width - 150, x)),
-        y: Math.max(210, Math.min(rect.height - 175, y)),
-        visible,
-        title: cust.name,
-        subtitle: cust.recipeName,
-        patience: cust.patience,
-        accent: cust.isBoss ? '#EF4444' : cust.isRare ? '#00E5FF' : '#F59E0B',
-        icons: cust.stepIcons,
-        badge: cust.forbidsChiliP ? 'NO CHILI-P' : cust.wantsEdible ? '+ EDIBLE' : undefined,
-      });
+      const p = this.projectWorldPoint(this._projVec, rect);
+      if (p.visible) {
+        bubbles.push({
+          id: 'customer-bubble',
+          kind: 'customer',
+          x: p.x,
+          y: p.y,
+          visible: true,
+          title: cust.name,
+          subtitle: cust.recipeName,
+          patience: cust.patience,
+          accent: cust.isBoss ? '#EF4444' : cust.isRare ? '#00E5FF' : '#F59E0B',
+          icons: cust.stepIcons,
+          badge: cust.forbidsChiliP ? 'NO CHILI-P' : cust.wantsEdible ? '+ EDIBLE' : undefined,
+        });
+      }
     }
 
     // Street Runner Bulk Thermos Bubble
     const runner = this.streetRunners.getSnapshot();
     if (runner.active && this.streetRunners.getHeadWorldPosition(this._projVec)) {
-      this._projVec.project(this.camera);
-      const visible = this._projVec.z >= -1 && this._projVec.z <= 1;
-      const x = (this._projVec.x * 0.5 + 0.5) * rect.width;
-      const y = (-this._projVec.y * 0.5 + 0.5) * rect.height;
-      bubbles.push({
-        id: 'runner-bubble',
-        kind: 'runner',
-        x: Math.max(150, Math.min(rect.width - 150, x)),
-        y: Math.max(210, Math.min(rect.height - 185, y)),
-        visible,
-        title: runner.name,
-        subtitle: `Thermos ${runner.thermosesFilled}/${runner.thermosesNeeded} (+${runner.turfReward.toFixed(1)}% Turf)`,
-        accent: '#00E5FF',
-        badge: `${runner.timeRemaining}s`,
-      });
+      const p = this.projectWorldPoint(this._projVec, rect);
+      if (p.visible) {
+        bubbles.push({
+          id: 'runner-bubble',
+          kind: 'runner',
+          x: p.x,
+          y: p.y,
+          visible: true,
+          title: runner.name,
+          subtitle: `Thermos ${runner.thermosesFilled}/${runner.thermosesNeeded} (+${runner.turfReward.toFixed(1)}% Turf)`,
+          accent: '#00E5FF',
+          badge: `${runner.timeRemaining}s`,
+        });
+      }
     }
 
     // Desert Sprout Easter Egg indicator
     if (this.desertSproutActive) {
       this._projVec.copy(this.secretCats.desertSproutGroup.position);
       this._projVec.y += 0.65;
-      this._projVec.project(this.camera);
-      const visible = this._projVec.z >= -1 && this._projVec.z <= 1;
-      const x = (this._projVec.x * 0.5 + 0.5) * rect.width;
-      const y = (-this._projVec.y * 0.5 + 0.5) * rect.height;
-      bubbles.push({
-        id: 'sprout-bubble',
-        kind: 'sprout',
-        x: Math.max(120, Math.min(rect.width - 120, x)),
-        y: Math.max(100, Math.min(rect.height - 180, y)),
-        visible,
-        title: 'Desert Sprout',
-        subtitle: 'Click flower',
-        accent: '#00E5FF',
-      });
+      const p = this.projectWorldPoint(this._projVec, rect);
+      if (p.visible) {
+        bubbles.push({
+          id: 'sprout-bubble',
+          kind: 'sprout',
+          x: p.x,
+          y: p.y,
+          visible: true,
+          title: 'Desert Sprout',
+          subtitle: 'Click flower',
+          accent: '#00E5FF',
+        });
+      }
     }
 
     // Stage 1 Krazy Cake Rival Competition Status Bubble (when promo or queue active)
     if (this.save.currentStage === 1 && (this.rivalTraffic.isPromoActive() || this.rivalTraffic.getQueueLength() > 0)) {
-      this._projVec.copy(this.rivalTraffic.getBubbleAnchorWorld()).project(this.camera);
-      const visible = this._projVec.z >= -1 && this._projVec.z <= 1;
-      const x = (this._projVec.x * 0.5 + 0.5) * rect.width;
-      const y = (-this._projVec.y * 0.5 + 0.5) * rect.height;
-      const qLen = this.rivalTraffic.getQueueLength();
-      const promo = this.rivalTraffic.isPromoActive();
-      bubbles.push({
-        id: 'rival-krazy-bubble',
-        kind: 'rival',
-        x,
-        y,
-        visible,
-        title: 'Krazy Cake',
-        subtitle: promo ? '$1 Donut Flash Sale' : `${qLen} ${qLen === 1 ? 'shopper' : 'shoppers'} in line`,
-        accent: promo ? '#EF4444' : '#F59E0B',
-        badge: promo ? 'PROMO' : `QUEUE ${qLen}`,
-      });
+      const p = this.projectWorldPoint(this.rivalTraffic.getBubbleAnchorWorld(), rect);
+      if (p.visible) {
+        const qLen = this.rivalTraffic.getQueueLength();
+        const promo = this.rivalTraffic.isPromoActive();
+        bubbles.push({
+          id: 'rival-krazy-bubble',
+          kind: 'rival',
+          x: p.x,
+          y: p.y,
+          visible: true,
+          title: 'Krazy Cake',
+          subtitle: promo ? '$1 Donut Flash Sale' : `${qLen} ${qLen === 1 ? 'shopper' : 'shoppers'} in line`,
+          accent: promo ? '#EF4444' : '#F59E0B',
+          badge: promo ? 'PROMO' : `QUEUE ${qLen}`,
+        });
+      }
     }
 
     const laidOut = resolveBubbleOverlaps(bubbles, rect.width, rect.height);
@@ -1827,6 +1922,19 @@ export class GameEngine {
     const lowStockIds = (Object.keys(this.save.inventory) as (keyof PantryInventory)[]).filter((k) => {
       if (!this.save.unlockedItems.includes(k)) return false;
       return (this.save.inventory[k] ?? 0) <= 3;
+    });
+
+    const activeCustomerSnap = this.customerQueue.getActiveSnapshot();
+    const advice = computeNextBrewStep({
+      cup: this.cup,
+      boilerActive: this.boilerActive,
+      boilerTempC: this.boilerTempC,
+      sweetMin: bounds.min,
+      sweetMax: bounds.max,
+      activeCustomer: activeCustomerSnap,
+      inventory: this.save.inventory,
+      unlockedItems: this.save.unlockedItems,
+      runnerActive: this.streetRunners.isActive(),
     });
 
     const snap: GameSnapshot = {
@@ -1851,7 +1959,7 @@ export class GameEngine {
       hoveredStation: this.hoveredStation,
       hoveredLabel: this.hoveredLabel,
       cup: { ...this.cup },
-      activeCustomer: this.customerQueue.getActiveSnapshot(),
+      activeCustomer: activeCustomerSnap,
       queueLength: this.customerQueue.getActive() ? 1 : 0,
       runner: this.streetRunners.getSnapshot(),
       desertSproutActive: this.desertSproutActive,
@@ -1885,6 +1993,9 @@ export class GameEngine {
       krazyPromoActive: this.rivalTraffic.isPromoActive(),
       rivalSalesCount: this.rivalTraffic.getRivalSalesCount(),
       customersPoached: this.rivalTraffic.getCustomersPoached(),
+      nextStepStation: advice.nextStation,
+      nextStepLabel: advice.actionLabel,
+      boilerZone: advice.boilerZone,
       fps: this.fpsMonitor.getFps(),
       rendererBackend: this.rendererBundle?.backendName ?? 'WebGL2',
     };

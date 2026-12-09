@@ -7,6 +7,7 @@ interface HUDControllerProps {
   snap: GameSnapshot;
   recipesOpen: boolean;
   onUseStation: (station: StationId) => void;
+  onSmartNextStep: () => void;
   onSelectIngredient: (kind: 'bean' | 'water' | 'milk' | 'reagent', value: string) => void;
   onDumpCup: () => void;
   onServeRunner: () => void;
@@ -27,6 +28,7 @@ export function HUDController({
   snap,
   recipesOpen,
   onUseStation,
+  onSmartNextStep,
   onSelectIngredient,
   onDumpCup,
   onServeRunner,
@@ -397,7 +399,17 @@ export function HUDController({
 
             {/* Live Bunsen Thermometer Gauge */}
             <div className="flex items-center gap-2.5 min-w-[230px]">
-              <span className="text-[11px] font-display font-bold tabular-nums w-12 text-right" style={{ color: snap.boilerTempC > 100 ? '#EF4444' : inSweetSpot ? '#10B981' : '#F59E0B' }}>
+              <span
+                className="text-[11px] font-display font-bold tabular-nums w-12 text-right"
+                style={{
+                  color:
+                    snap.boilerZone === 'danger' || snap.boilerTempC > 100
+                      ? '#EF4444'
+                      : inSweetSpot
+                        ? '#10B981'
+                        : '#F59E0B',
+                }}
+              >
                 {snap.boilerTempC.toFixed(1)}C
               </span>
               <div className="relative flex-1 h-2.5 rounded-full bg-white/10 overflow-hidden">
@@ -411,13 +423,30 @@ export function HUDController({
                   className="absolute top-0 bottom-0 left-0 transition-transform duration-75 origin-left"
                   style={{
                     width: '100%',
-                    backgroundColor: snap.boilerTempC > 100 ? '#EF4444' : inSweetSpot ? '#00E5FF' : '#F59E0B',
+                    backgroundColor:
+                      snap.boilerZone === 'danger' || snap.boilerTempC > 100
+                        ? '#EF4444'
+                        : inSweetSpot
+                          ? '#00E5FF'
+                          : '#F59E0B',
                     transform: `scaleX(${tempNorm / 100})`,
                   }}
                 />
               </div>
-              <span className="text-[10px] text-[#9CA3AF] whitespace-nowrap">
-                {snap.boilerSweetMin}-{snap.boilerSweetMax}C
+              <span
+                className={`text-[10px] whitespace-nowrap ${
+                  snap.boilerZone === 'danger'
+                    ? 'font-display font-bold text-[#EF4444]'
+                    : snap.boilerZone === 'sweet'
+                      ? 'font-display font-bold text-[#10B981]'
+                      : 'text-[#9CA3AF]'
+                }`}
+              >
+                {snap.boilerZone === 'danger'
+                  ? 'PULL NOW!'
+                  : snap.boilerZone === 'sweet'
+                    ? 'SWEET SPOT'
+                    : `${snap.boilerSweetMin}-${snap.boilerSweetMax}C`}
               </span>
             </div>
 
@@ -443,7 +472,11 @@ export function HUDController({
                 onClick={onDumpCup}
                 disabled={!snap.cup.bean && !snap.boilerActive}
                 aria-label="Dump Cup"
-                className="px-2.5 py-1.5 rounded-lg border border-white/12 hover:border-[#EF4444]/60 text-xs text-[#D1D5DB] hover:text-[#EF4444] disabled:opacity-35 flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                className={`px-2.5 py-1.5 rounded-lg border text-xs disabled:opacity-35 flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                  snap.nextStepStation === 'dump'
+                    ? 'border-[#EF4444] bg-[#EF4444]/20 text-[#FCA5A5] font-semibold'
+                    : 'border-white/12 hover:border-[#EF4444]/60 text-[#D1D5DB] hover:text-[#EF4444]'
+                }`}
               >
                 <SvgIcon id="ico-trash" className="w-3.5 h-3.5" />
                 <span>Dump Cup</span>
@@ -451,13 +484,17 @@ export function HUDController({
             </div>
           </div>
 
-          {/* Row 2: Station Action Buttons (1-5) + Quick Active Ingredient Selectors */}
+          {/* Row 2: Station Action Buttons (1-5) + Smart [E] Next-Step Button + Quick Loadout */}
           <div className="flex items-center justify-between gap-2 flex-wrap">
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 flex-wrap">
               <button
                 type="button"
                 onClick={() => onUseStation('grinder')}
-                className="px-3 py-2 rounded-lg bg-white/6 hover:bg-white/12 border border-white/12 text-xs font-medium text-white flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                className={`px-3 py-2 rounded-lg border text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                  snap.nextStepStation === 'grinder'
+                    ? 'bg-[#0B5D34]/75 border-[#34D399] text-white'
+                    : 'bg-white/6 hover:bg-white/12 border-white/12 text-white'
+                }`}
               >
                 <SvgIcon id="ico-coffee-bean" className="w-4 h-4 text-[#F59E0B]" />
                 <span>[1] Grind</span>
@@ -468,18 +505,31 @@ export function HUDController({
                 onClick={() => onUseStation('bunsen')}
                 className={`px-3 py-2 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
                   snap.boilerActive
-                    ? 'bg-[#00E5FF] text-[#0A0D0E] border-[#00E5FF]'
-                    : 'bg-white/6 hover:bg-white/12 border-white/12 text-white'
+                    ? snap.boilerZone === 'danger'
+                      ? 'bg-[#EF4444] text-white border-[#FCA5A5]'
+                      : 'bg-[#00E5FF] text-[#0A0D0E] border-[#00E5FF]'
+                    : snap.nextStepStation === 'bunsen'
+                      ? 'bg-[#0B5D34]/75 border-[#34D399] text-white'
+                      : 'bg-white/6 hover:bg-white/12 border-white/12 text-white'
                 }`}
               >
-                <SvgIcon id="ico-flame" className={`w-4 h-4 ${snap.boilerActive ? 'text-[#0A0D0E]' : 'text-[#00E5FF]'}`} />
+                <SvgIcon
+                  id="ico-flame"
+                  className={`w-4 h-4 ${
+                    snap.boilerActive && snap.boilerZone !== 'danger' ? 'text-[#0A0D0E]' : 'text-[#00E5FF]'
+                  }`}
+                />
                 <span>{snap.boilerActive ? '[Space] Stop Boil' : '[2] Boil'}</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => onUseStation('milk')}
-                className="px-3 py-2 rounded-lg bg-white/6 hover:bg-white/12 border border-white/12 text-xs font-medium text-white flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                className={`px-3 py-2 rounded-lg border text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                  snap.nextStepStation === 'milk'
+                    ? 'bg-[#0B5D34]/75 border-[#34D399] text-white'
+                    : 'bg-white/6 hover:bg-white/12 border-white/12 text-white'
+                }`}
               >
                 <SvgIcon id="ico-milk" className="w-4 h-4 text-[#FDE68A]" />
                 <span>[3] Milk</span>
@@ -488,7 +538,11 @@ export function HUDController({
               <button
                 type="button"
                 onClick={() => onUseStation('pipette')}
-                className="px-3 py-2 rounded-lg bg-white/6 hover:bg-white/12 border border-white/12 text-xs font-medium text-white flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                className={`px-3 py-2 rounded-lg border text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                  snap.nextStepStation === 'pipette'
+                    ? 'bg-[#0B5D34]/75 border-[#34D399] text-white'
+                    : 'bg-white/6 hover:bg-white/12 border-white/12 text-white'
+                }`}
               >
                 <SvgIcon
                   id={snap.selectedReagent === 'blue_syrup' ? 'ico-blue-crystal' : 'ico-chili-p'}
@@ -500,7 +554,11 @@ export function HUDController({
               <button
                 type="button"
                 onClick={() => onUseStation('edibles')}
-                className="px-3 py-2 rounded-lg bg-white/6 hover:bg-white/12 border border-white/12 text-xs font-medium text-white flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                className={`px-3 py-2 rounded-lg border text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                  snap.nextStepStation === 'edibles'
+                    ? 'bg-[#0B5D34]/75 border-[#34D399] text-white'
+                    : 'bg-white/6 hover:bg-white/12 border-white/12 text-white'
+                }`}
               >
                 <SvgIcon id="ico-cookie" className="w-4 h-4 text-[#F59E0B]" />
                 <span>Side</span>
@@ -510,8 +568,8 @@ export function HUDController({
                 type="button"
                 onClick={() => onUseStation('window')}
                 className={`px-4 py-2 rounded-lg border text-xs font-display font-bold uppercase tracking-wider flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-                  snap.cup.brewed
-                    ? 'bg-[#0B5D34] hover:bg-[#107845] border-[#34D399]/60 text-white'
+                  snap.nextStepStation === 'window' || snap.cup.brewed
+                    ? 'bg-[#0B5D34] hover:bg-[#107845] border-[#34D399]/80 text-white'
                     : 'bg-white/6 border-white/12 text-[#9CA3AF]'
                 }`}
               >
@@ -520,8 +578,21 @@ export function HUDController({
               </button>
             </div>
 
-            {/* Active Bean / Water / Reagent Quick Loadout */}
+            {/* Smart [E] Next-Step Trigger + Active Bean / Reagent Quick Loadout */}
             <div className="flex items-center gap-2 text-[11px]">
+              <button
+                type="button"
+                onClick={onSmartNextStep}
+                data-testid="smart-next-step"
+                className={`px-2.5 py-1.5 rounded-md border font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  snap.boilerZone === 'danger' || snap.nextStepStation === 'dump'
+                    ? 'bg-[#EF4444]/25 border-[#EF4444] text-[#FCA5A5]'
+                    : 'bg-[#00E5FF]/15 hover:bg-[#00E5FF]/25 border-[#00E5FF]/60 text-[#00E5FF]'
+                }`}
+              >
+                [E] {snap.nextStepLabel}
+              </button>
+
               <select
                 aria-label="Select Coffee Bean"
                 value={snap.selectedBean}
@@ -552,8 +623,8 @@ export function HUDController({
             </div>
           </div>
           <div className="flex items-center justify-between text-[10px] text-[#9CA3AF] pt-0.5 border-t border-white/8">
-            <span>WASD Move in RV · Right-Drag Look · 1-5 Quick Stations · C Cab Peek</span>
-            <span>Click Overhead Fan, Stereo, or Cab to Interact</span>
+            <span>WASD Move · Right-Drag Look · E Smart Next Step · Space Boil · Q Reagent · 1-5 Stations · C Cab</span>
+            <span>Turn Around for Rear Lab · Click Fan, Stereo, or Cab</span>
           </div>
         </div>
       </div>

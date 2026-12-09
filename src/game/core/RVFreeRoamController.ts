@@ -214,6 +214,9 @@ export class RVFreeRoamController {
       this.vx = 0;
       this.vz = 0;
       this.walkSpeedNorm = 0;
+      camera.position.set(this.pose.x, this.pose.y, this.pose.z);
+      this.euler.set(this.pose.pitch, this.pose.yaw, 0, 'YXZ');
+      camera.quaternion.setFromEuler(this.euler);
       return { walkSpeedNorm: 0, bobPhase: this.bobPhase, cabPeekActive: this.cabPeekActive };
     }
 

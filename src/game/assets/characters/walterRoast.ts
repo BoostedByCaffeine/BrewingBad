@@ -1,411 +1,507 @@
 import * as THREE from 'three/webgpu';
 import { disposeObject3D } from '../../core/disposeUtils';
 import { createFabricPBRMaterial } from '../../core/ProceduralPBRFactory';
-import { createProceduralFaceTexture, createSculptedHead, weldTubeSeamNormals } from './characterUtils';
+import type { ReagentId, StationId } from '../../types';
 
-export const WALTER_PALETTE = {
-  hazmatYellow: 0xd4af37,
-  oliveTwill: 0x4a5d23,
-  nitrileBlue: 0x29b6f6,
-  skinHex: '#E0B490',
-  skinColor: 0xe0b490,
-  goateeHex: '#5A3E2B',
-  porkpieBlack: 0x141414,
-};
-
-export type WalterActionGesture =
-  | 'idle'
+export type WalterActionKind =
+  | StationId
   | 'grind'
   | 'boil'
   | 'steam'
-  | 'pipette'
   | 'edible'
   | 'serve'
   | 'dump';
 
-export interface WalterFirstPersonRig {
+export interface WalterRig {
   group: THREE.Group;
-  setOutfit: (mode: 'hazmat' | 'olive') => void;
+  setOutfit: (outfit: 'hazmat' | 'olive') => void;
   setHoveredStation: (ndcX: number, ndcY: number, active: boolean) => void;
   setWalkMotion: (speedNorm: number, bobPhase: number) => void;
-  triggerAction: (gesture: WalterActionGesture) => void;
-  triggerGloveSnap: (onImpact?: () => void) => void;
-  update: (dt: number, elapsed: number) => void;
+  setReagentHint: (reagent: ReagentId) => void;
+  triggerAction: (action: WalterActionKind) => void;
+  triggerGloveSnap: () => void;
+  update: (dt: number, elapsed: number, isBoiling?: boolean) => void;
   dispose: () => void;
 }
 
-interface ArmPose {
-  x: number;
-  y: number;
-  z: number;
-  rx: number;
-  ry: number;
-  rz: number;
-  curl: number;
+export type WalterFirstPersonRig = WalterRig;
+
+interface BuiltGlovedHand {
+  root: THREE.Group;
+  wrist: THREE.Group;
+  fingers: THREE.Group[];
+  thumb: THREE.Group;
+  propSocket: THREE.Group;
 }
 
-export function createWalterFirstPersonRig(): WalterFirstPersonRig {
+/**
+ * Slim, anatomically proportioned yellow-hazmat sleeve + blue nitrile gloved hand
+ * with an articulated wrist pivot and handheld tool socket.
+ */
+function buildSlimGlovedHand(
+  side: -1 | 1,
+  suitMat: THREE.Material,
+  gloveMat: THREE.Material,
+  cuffTapeMat: THREE.Material
+): BuiltGlovedHand {
+  const root = new THREE.Group();
+
+  // Slim tapered forearm (radius 0.044 at elbow -> 0.029 at wrist; far leaner than chunky tubes)
+  const sleevePts = [
+    new THREE.Vector2(0.045, -0.34),
+    new THREE.Vector2(0.041, -0.22),
+    new THREE.Vector2(0.034, -0.11),
+    new THREE.Vector2(0.029, -0.025),
+    new THREE.Vector2(0.027, 0.0),
+  ];
+  const sleeveGeo = new THREE.LatheGeometry(sleevePts, 16);
+  sleeveGeo.rotateX(Math.PI / 2);
+  const sleeve = new THREE.Mesh(sleeveGeo, suitMat);
+  sleeve.castShadow = false;
+  root.add(sleeve);
+
+  // Subtle folded seam strip along outer forearm
+  const seam = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.006, 0.28), cuffTapeMat);
+  seam.position.set(side * 0.036, 0.006, -0.17);
+  root.add(seam);
+
+  // Hazmat-to-glove protective cuff seal band
+  const cuffBand = new THREE.Mesh(new THREE.CylinderGeometry(0.031, 0.033, 0.036, 16), cuffTapeMat);
+  cuffBand.rotation.x = Math.PI / 2;
+  cuffBand.position.set(0, 0, -0.015);
+  root.add(cuffBand);
+
+  // Rolled nitrile glove rim
+  const gloveRim = new THREE.Mesh(new THREE.TorusGeometry(0.029, 0.0055, 8, 16), gloveMat);
+  gloveRim.position.set(0, 0, 0.006);
+  root.add(gloveRim);
+
+  // Separate wrist pivot so tool tilts, pours, and squeezes read naturally
+  const wrist = new THREE.Group();
+  wrist.position.set(0, 0, 0.014);
+  root.add(wrist);
+
+  // Sculpted tapered palm (slim profile)
+  const palm = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.026, 0.082), gloveMat);
+  palm.position.set(0, 0, 0.042);
+  wrist.add(palm);
+
+  const knuckleBar = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.066, 12), gloveMat);
+  knuckleBar.rotation.z = Math.PI / 2;
+  knuckleBar.position.set(0, 0.002, 0.082);
+  wrist.add(knuckleBar);
+
+  // 4 slender articulated fingers
+  const fingers: THREE.Group[] = [];
+  const fingerSpecs = [
+    { x: -0.024, len: 0.058, r: 0.0072 },
+    { x: -0.008, len: 0.066, r: 0.0075 },
+    { x: 0.008, len: 0.062, r: 0.0073 },
+    { x: 0.024, len: 0.05, r: 0.0066 },
+  ];
+  for (const spec of fingerSpecs) {
+    const fGroup = new THREE.Group();
+    fGroup.position.set(spec.x * side, 0.001, 0.082);
+
+    const prox = new THREE.Mesh(new THREE.CylinderGeometry(spec.r * 0.9, spec.r, spec.len * 0.56, 10), gloveMat);
+    prox.rotation.x = Math.PI / 2;
+    prox.position.z = spec.len * 0.28;
+
+    const tipPivot = new THREE.Group();
+    tipPivot.position.z = spec.len * 0.54;
+    tipPivot.rotation.x = 0.42;
+    const dist = new THREE.Mesh(new THREE.CapsuleGeometry(spec.r * 0.82, spec.len * 0.34, 6, 8), gloveMat);
+    dist.rotation.x = Math.PI / 2;
+    dist.position.z = spec.len * 0.2;
+    tipPivot.add(dist);
+
+    fGroup.add(prox, tipPivot);
+    wrist.add(fGroup);
+    fingers.push(fGroup);
+  }
+
+  // Articulated opposable thumb
+  const thumb = new THREE.Group();
+  thumb.position.set(-0.034 * side, -0.003, 0.038);
+  thumb.rotation.set(0.18, side * 0.55, -side * 0.28);
+  const thumbMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.0085, 0.038, 6, 8), gloveMat);
+  thumbMesh.rotation.x = Math.PI / 2;
+  thumbMesh.position.z = 0.024;
+  thumb.add(thumbMesh);
+  wrist.add(thumb);
+
+  // Tool socket anchored cleanly inside the curled palm
+  const propSocket = new THREE.Group();
+  propSocket.position.set(-0.008 * side, 0.024, 0.068);
+  wrist.add(propSocket);
+
+  return { root, wrist, fingers, thumb, propSocket };
+}
+
+/**
+ * First-person hands for Walter Roast with real station-specific 3D tools:
+ * - Grinder: Espresso tamper with walnut handle
+ * - Bunsen: Brass laboratory stopwatch with moving needle
+ * - Milk: Brushed stainless barista steaming pitcher
+ * - Pipette: Glass reagent dropper with dynamic Chili-P red / Blue Crema cyan fluid
+ * - Edibles: Chrome bakery tongs holding a warm brownie
+ * - Window: Finished coffee cup handed cleanly forward
+ */
+export function createWalterRoastHands(): WalterRig {
   const group = new THREE.Group();
-  group.name = 'WalterFirstPersonArms';
+  group.name = 'WalterFirstPersonHands';
 
-  const hazmatMat = createFabricPBRMaterial({
-    color: WALTER_PALETTE.hazmatYellow,
-    pattern: 'tyvek',
-    repeatX: 2,
-    repeatY: 3,
-    roughness: 0.62,
-  });
-  const oliveMat = createFabricPBRMaterial({
-    color: WALTER_PALETTE.oliveTwill,
-    pattern: 'cotton',
-    repeatX: 3,
-    repeatY: 3,
-    roughness: 0.84,
-  });
+  const suitMat = createFabricPBRMaterial({ color: 0xe6c229, pattern: 'canvas', roughness: 0.6 });
+  const cuffTapeMat = new THREE.MeshStandardMaterial({ color: 0x1e252a, roughness: 0.58 });
+  const gloveMat = new THREE.MeshStandardMaterial({ color: 0x56b9ec, roughness: 0.34, metalness: 0.04 });
 
-  const gloveMat = new THREE.MeshPhysicalMaterial({
-    color: WALTER_PALETTE.nitrileBlue,
-    roughness: 0.2,
-    metalness: 0.04,
-    clearcoat: 0.92,
-    clearcoatRoughness: 0.14,
-    sheen: 0.3,
-    sheenColor: new THREE.Color(0x9ce3ff),
-  });
-  const cuffElasticMat = new THREE.MeshStandardMaterial({
-    color: 0x1e88c9,
-    roughness: 0.45,
-    metalness: 0.08,
+  const left = buildSlimGlovedHand(-1, suitMat, gloveMat, cuffTapeMat);
+  const right = buildSlimGlovedHand(1, suitMat, gloveMat, cuffTapeMat);
+  group.add(left.root, right.root);
+
+  // Shared materials for handheld tools
+  const steelMat = new THREE.MeshStandardMaterial({ color: 0xd4dbe3, roughness: 0.25, metalness: 0.88 });
+  const brassMat = new THREE.MeshStandardMaterial({ color: 0xd4a438, roughness: 0.3, metalness: 0.84 });
+  const walnutMat = new THREE.MeshStandardMaterial({ color: 0x5e341b, roughness: 0.55 });
+  const glassMat = new THREE.MeshPhysicalMaterial({
+    color: 0xe8f6ff,
+    roughness: 0.1,
+    transparent: true,
+    opacity: 0.52,
   });
 
-  const sleeveMeshes: THREE.Mesh[] = [];
+  // 1. Espresso Tamper (Grinder)
+  const tamperProp = new THREE.Group();
+  const tamperBase = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.016, 18), steelMat);
+  tamperBase.position.y = -0.048;
+  const tamperHandle = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.013, 0.088, 14), walnutMat);
+  tamperHandle.position.y = 0.004;
+  const tamperCap = new THREE.Mesh(new THREE.SphereGeometry(0.019, 12, 10), walnutMat);
+  tamperCap.position.y = 0.048;
+  tamperProp.add(tamperBase, tamperHandle, tamperCap);
+  tamperProp.visible = false;
+  right.propSocket.add(tamperProp);
 
-  const makeArm = (side: -1 | 1) => {
-    const arm = new THREE.Group();
-    const fingerPivots: THREE.Group[] = [];
+  // 2. Brass Lab Stopwatch (Bunsen Boil)
+  const timerProp = new THREE.Group();
+  const watchCase = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.034, 0.012, 20), brassMat);
+  watchCase.rotation.x = Math.PI / 2 - 0.38;
+  const watchDial = new THREE.Mesh(
+    new THREE.CircleGeometry(0.028, 18),
+    new THREE.MeshStandardMaterial({ color: 0xfefce8, roughness: 0.35 })
+  );
+  watchDial.position.set(0, 0.003, -0.007);
+  watchDial.rotation.x = Math.PI - 0.38;
+  const watchNeedle = new THREE.Mesh(
+    new THREE.BoxGeometry(0.003, 0.022, 0.002),
+    new THREE.MeshStandardMaterial({ color: 0xdc2626, emissive: 0xdc2626, emissiveIntensity: 0.6 })
+  );
+  watchNeedle.position.set(0, 0.004, -0.009);
+  const watchCrown = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, 0.014, 10), brassMat);
+  watchCrown.position.set(0, 0.037, -0.012);
+  timerProp.add(watchCase, watchDial, watchNeedle, watchCrown);
+  timerProp.position.set(0, 0.014, 0.01);
+  timerProp.visible = false;
+  right.propSocket.add(timerProp);
 
-    // Tapered wrinkled forearm sleeve via LatheGeometry
-    const sleevePts = [
-      new THREE.Vector2(0.044, 0.0),
-      new THREE.Vector2(0.052, 0.04),
-      new THREE.Vector2(0.049, 0.09),
-      new THREE.Vector2(0.058, 0.16),
-      new THREE.Vector2(0.055, 0.23),
-      new THREE.Vector2(0.065, 0.34),
-    ];
-    const sleeveGeo = weldTubeSeamNormals(new THREE.LatheGeometry(sleevePts, 18));
-    const sleeve = new THREE.Mesh(sleeveGeo, hazmatMat);
-    sleeve.rotation.x = Math.PI / 2;
-    sleeve.position.z = 0.0;
-    sleeveMeshes.push(sleeve);
+  // 3. Brushed Steel Milk Steaming Pitcher (Milk)
+  const pitcherProp = new THREE.Group();
+  const pitcherBody = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.042, 0.105, 18), steelMat);
+  const pitcherFoam = new THREE.Mesh(
+    new THREE.CircleGeometry(0.032, 16),
+    new THREE.MeshStandardMaterial({ color: 0xfff8eb, roughness: 0.72 })
+  );
+  pitcherFoam.rotation.x = -Math.PI / 2;
+  pitcherFoam.position.y = 0.044;
+  const pitcherHandle = new THREE.Mesh(new THREE.TorusGeometry(0.024, 0.0045, 8, 14, Math.PI), steelMat);
+  pitcherHandle.rotation.z = -Math.PI / 2;
+  pitcherHandle.position.set(0.038, 0.005, 0);
+  pitcherProp.add(pitcherBody, pitcherFoam, pitcherHandle);
+  pitcherProp.position.set(-0.02, 0.01, 0.02);
+  pitcherProp.visible = false;
+  right.propSocket.add(pitcherProp);
 
-    // Elastic sleeve gather ring + nitrile glove rolled bead cuff
-    const gather = new THREE.Mesh(new THREE.TorusGeometry(0.046, 0.0085, 8, 18), hazmatMat);
-    gather.position.z = 0.006;
-    sleeveMeshes.push(gather);
+  // 4. Precision Glass Reagent Pipette (Pipette)
+  const pipetteProp = new THREE.Group();
+  const pipBulb = new THREE.Mesh(
+    new THREE.SphereGeometry(0.016, 12, 10),
+    new THREE.MeshStandardMaterial({ color: 0x1e2428, roughness: 0.75 })
+  );
+  pipBulb.scale.set(0.85, 1.35, 0.85);
+  pipBulb.position.y = 0.048;
+  const pipTube = new THREE.Mesh(new THREE.CylinderGeometry(0.007, 0.0035, 0.115, 12), glassMat);
+  pipTube.position.y = -0.014;
+  const pipLiquidMat = new THREE.MeshStandardMaterial({
+    color: 0x00e5ff,
+    emissive: 0x00e5ff,
+    emissiveIntensity: 1.4,
+    roughness: 0.18,
+  });
+  const pipLiquid = new THREE.Mesh(new THREE.CylinderGeometry(0.0052, 0.0028, 0.068, 10), pipLiquidMat);
+  pipLiquid.position.y = -0.032;
+  pipetteProp.add(pipBulb, pipTube, pipLiquid);
+  pipetteProp.rotation.set(0.28, 0, 0.15);
+  pipetteProp.visible = false;
+  right.propSocket.add(pipetteProp);
 
-    const cuffBead = new THREE.Mesh(new THREE.TorusGeometry(0.045, 0.0065, 8, 18), cuffElasticMat);
-    cuffBead.position.z = -0.012;
+  // 5. Bakery Tongs + Brownie (Edibles)
+  const edibleProp = new THREE.Group();
+  const tongA = new THREE.Mesh(new THREE.BoxGeometry(0.006, 0.01, 0.11), steelMat);
+  tongA.position.set(-0.014, 0, 0.025);
+  tongA.rotation.y = 0.1;
+  const tongB = new THREE.Mesh(new THREE.BoxGeometry(0.006, 0.01, 0.11), steelMat);
+  tongB.position.set(0.014, 0, 0.025);
+  tongB.rotation.y = -0.1;
+  const brownie = new THREE.Mesh(
+    new THREE.BoxGeometry(0.046, 0.026, 0.046),
+    new THREE.MeshStandardMaterial({ color: 0x452212, roughness: 0.88 })
+  );
+  brownie.position.set(0, 0, 0.068);
+  edibleProp.add(tongA, tongB, brownie);
+  edibleProp.visible = false;
+  right.propSocket.add(edibleProp);
 
-    const wrist = new THREE.Mesh(new THREE.CylinderGeometry(0.039, 0.044, 0.042, 14), gloveMat);
-    wrist.rotation.x = Math.PI / 2;
-    wrist.position.z = -0.025;
+  // 6. Finished Coffee Cup (Window Serve)
+  const serveCupProp = new THREE.Group();
+  const cupBody = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.036, 0.028, 0.095, 18),
+    new THREE.MeshStandardMaterial({ color: 0xfaf7f2, roughness: 0.42 })
+  );
+  const cupSleeve = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.0345, 0.0315, 0.036, 18),
+    new THREE.MeshStandardMaterial({ color: 0x0b5d34, roughness: 0.72 })
+  );
+  const cupLid = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.038, 0.038, 0.012, 18),
+    new THREE.MeshStandardMaterial({ color: 0x1e2428, roughness: 0.48 })
+  );
+  cupLid.position.y = 0.052;
+  serveCupProp.add(cupBody, cupSleeve, cupLid);
+  serveCupProp.position.set(0, 0.015, 0.024);
+  serveCupProp.visible = false;
+  right.propSocket.add(serveCupProp);
 
-    // Sculpted ergonomic palm with dorsal knuckle ridge
-    const palm = new THREE.Mesh(new THREE.BoxGeometry(0.076, 0.034, 0.088), gloveMat);
-    palm.position.set(0, 0, -0.072);
-
-    const knuckleBar = new THREE.Mesh(new THREE.CapsuleGeometry(0.015, 0.058, 6, 12), gloveMat);
-    knuckleBar.rotation.z = Math.PI / 2;
-    knuckleBar.position.set(0, 0.005, -0.112);
-
-    // Articulated 2-phalanx thumb
-    const thumbBase = new THREE.Mesh(new THREE.CapsuleGeometry(0.012, 0.032, 6, 10), gloveMat);
-    thumbBase.position.set(-side * 0.042, 0.002, -0.074);
-    thumbBase.rotation.set(Math.PI / 2.2, 0, side * 0.55);
-
-    const thumbTip = new THREE.Mesh(new THREE.CapsuleGeometry(0.01, 0.024, 6, 10), gloveMat);
-    thumbTip.position.set(-side * 0.056, -0.002, -0.104);
-    thumbTip.rotation.set(Math.PI / 2.1, 0, side * 0.22);
-
-    arm.add(sleeve, gather, cuffBead, wrist, palm, knuckleBar, thumbBase, thumbTip);
-
-    // 4 articulated multi-segment curled fingers (proximal + distal inside curl pivot)
-    const lengths = [0.034, 0.04, 0.036, 0.028];
-    for (let f = 0; f < 4; f++) {
-      const fx = -0.026 + f * 0.0175;
-      const pivot = new THREE.Group();
-      pivot.position.set(fx, 0.003, -0.114);
-
-      const prox = new THREE.Mesh(new THREE.CapsuleGeometry(0.0088, lengths[f], 6, 10), gloveMat);
-      prox.rotation.x = Math.PI / 2.08;
-      prox.position.set(0, -0.001, -0.018);
-
-      const dist = new THREE.Mesh(new THREE.CapsuleGeometry(0.0075, lengths[f] * 0.72, 6, 10), gloveMat);
-      dist.rotation.x = Math.PI / 1.75;
-      dist.position.set(0, -0.013, -0.048 - (f === 1 ? 0.004 : 0));
-
-      pivot.add(prox, dist);
-      fingerPivots.push(pivot);
-      arm.add(pivot);
-    }
-
-    arm.position.set(side * 0.31, -0.27, -0.44);
-    arm.rotation.set(0.14, -side * 0.24, side * 0.08);
-    return { arm, fingerPivots };
+  const hideAllProps = () => {
+    tamperProp.visible = false;
+    timerProp.visible = false;
+    pitcherProp.visible = false;
+    pipetteProp.visible = false;
+    edibleProp.visible = false;
+    serveCupProp.visible = false;
   };
 
-  const left = makeArm(-1);
-  const right = makeArm(1);
-  const leftArm = left.arm;
-  const rightArm = right.arm;
-  group.add(leftArm, rightArm);
+  // Comfortable lower-corner framing well inside near plane & clear of counter meshes
+  const baseLeftPos = new THREE.Vector3(-0.27, -0.255, -0.35);
+  const baseRightPos = new THREE.Vector3(0.27, -0.255, -0.35);
 
-  let targetX = 0;
-  let targetY = 0;
+  let actionTimer = 0;
+  let actionStation: StationId | null = null;
+  let gloveSnapTimer = 0;
+  let hoverNdcX = 0;
+  let hoverNdcY = 0;
   let hoverActive = false;
-  let walkSpeed = 0;
-  let walkPhase = 0;
-  let snapTimer = -1;
-  let snapCallback: (() => void) | null = null;
-  let snapImpactFired = false;
-
-  let activeGesture: WalterActionGesture = 'idle';
-  let gestureTime = 0;
-  let gestureDuration = 0;
-
-  const gestureDurations: Record<WalterActionGesture, number> = {
-    idle: 0,
-    grind: 0.62,
-    boil: 0.68,
-    steam: 0.74,
-    pipette: 0.7,
-    edible: 0.56,
-    serve: 0.68,
-    dump: 0.48,
-  };
-
-  const applyArmLerp = (
-    rig: { arm: THREE.Group; fingerPivots: THREE.Group[] },
-    target: ArmPose,
-    k: number
-  ) => {
-    rig.arm.position.x += (target.x - rig.arm.position.x) * k;
-    rig.arm.position.y += (target.y - rig.arm.position.y) * k;
-    rig.arm.position.z += (target.z - rig.arm.position.z) * k;
-    rig.arm.rotation.x += (target.rx - rig.arm.rotation.x) * k;
-    rig.arm.rotation.y += (target.ry - rig.arm.rotation.y) * k;
-    rig.arm.rotation.z += (target.rz - rig.arm.rotation.z) * k;
-    for (let f = 0; f < rig.fingerPivots.length; f++) {
-      const fCurl = target.curl * (1 + f * 0.06);
-      rig.fingerPivots[f].rotation.x += (fCurl - rig.fingerPivots[f].rotation.x) * k;
-    }
-  };
+  let walkSpeedNorm = 0;
+  let walkBobPhase = 0;
 
   return {
     group,
-    setOutfit(mode) {
-      const mat = mode === 'hazmat' ? hazmatMat : oliveMat;
-      for (const m of sleeveMeshes) {
-        m.material = mat;
+    setOutfit(outfit) {
+      if (outfit === 'olive') {
+        suitMat.color.setHex(0x636f4b);
+        cuffTapeMat.color.setHex(0x3f4730);
+      } else {
+        suitMat.color.setHex(0xe6c229);
+        cuffTapeMat.color.setHex(0x1e252a);
       }
     },
     setHoveredStation(ndcX, ndcY, active) {
-      targetX = Math.max(-1, Math.min(1, ndcX));
-      targetY = Math.max(-1, Math.min(1, ndcY));
+      hoverNdcX = Math.max(-0.8, Math.min(0.8, ndcX));
+      hoverNdcY = Math.max(-0.6, Math.min(0.6, ndcY));
       hoverActive = active;
     },
     setWalkMotion(speedNorm, bobPhase) {
-      walkSpeed = Math.max(0, Math.min(1, speedNorm));
-      walkPhase = bobPhase;
+      walkSpeedNorm = speedNorm;
+      walkBobPhase = bobPhase;
     },
-    triggerAction(gesture) {
-      if (gesture === 'idle') return;
-      activeGesture = gesture;
-      gestureTime = 0;
-      gestureDuration = gestureDurations[gesture];
+    setReagentHint(reagent) {
+      if (reagent === 'chili_p') {
+        pipLiquidMat.color.setHex(0xef4444);
+        pipLiquidMat.emissive.setHex(0xdc2626);
+      } else {
+        pipLiquidMat.color.setHex(0x00e5ff);
+        pipLiquidMat.emissive.setHex(0x00e5ff);
+      }
     },
-    triggerGloveSnap(onImpact) {
-      snapTimer = 0;
-      snapImpactFired = false;
-      snapCallback = onImpact ?? null;
+    triggerAction(action) {
+      const normalized: StationId =
+        action === 'grind' || action === 'grinder'
+          ? 'grinder'
+          : action === 'boil' || action === 'bunsen'
+            ? 'bunsen'
+            : action === 'steam' || action === 'milk'
+              ? 'milk'
+              : action === 'pipette'
+                ? 'pipette'
+                : action === 'edible' || action === 'edibles'
+                  ? 'edibles'
+                  : 'window';
+      actionStation = normalized;
+      actionTimer = 0.56;
     },
-    update(dt, elapsed) {
-      const breath = Math.sin(elapsed * 2.1) * 0.006;
-      const walkBobY = Math.abs(Math.sin(walkPhase)) * 0.016 * walkSpeed;
-      const walkSwayX = Math.cos(walkPhase) * 0.014 * walkSpeed;
-      const walkSwingZ = Math.sin(walkPhase) * 0.022 * walkSpeed;
+    triggerGloveSnap() {
+      gloveSnapTimer = 0.36;
+    },
+    update(dt, elapsed, isBoiling = false) {
+      const idleBreath = Math.sin(elapsed * 2.15) * 0.0055;
+      const stride = walkSpeedNorm;
+      const swayX = Math.cos(walkBobPhase) * 0.018 * stride;
+      const bobY = Math.abs(Math.sin(walkBobPhase)) * 0.016 * stride;
+      const swingZ = Math.sin(walkBobPhase) * 0.026 * stride;
 
-      const aimX = hoverActive ? targetX * 0.075 : 0;
-      const aimY = hoverActive ? targetY * 0.048 : 0;
-      const reachZ = hoverActive ? -0.045 : 0;
+      // Subtle anticipation bias when hovering an interactive lab station
+      const aimX = hoverActive ? hoverNdcX * 0.028 : 0;
+      const aimY = hoverActive ? hoverNdcY * 0.018 : 0;
+      const aimZ = hoverActive ? -0.018 : 0;
 
-      // Baseline resting/walking pose (framed cleanly above the bottom bench HUD dock)
-      const lTarget: ArmPose = {
-        x: -0.3 + aimX * 0.42 + walkSwayX,
-        y: -0.225 + breath + aimY * 0.35 - walkBobY,
-        z: -0.44 + reachZ * 0.45 + walkSwingZ,
-        rx: 0.14 + aimY * 0.65,
-        ry: 0.24 - aimX * 0.35,
-        rz: -0.08 - walkSwayX * 1.4,
-        curl: -0.14,
-      };
-      const rTarget: ArmPose = {
-        x: 0.3 + aimX * 0.72 + walkSwayX,
-        y: -0.225 - breath * 0.8 + aimY * 0.55 - walkBobY * 0.9,
-        z: -0.44 + reachZ - walkSwingZ,
-        rx: 0.14 + aimY * 0.85,
-        ry: -0.24 - aimX * 0.45,
-        rz: 0.08 - walkSwayX * 1.4,
-        curl: -0.16,
-      };
+      // Natural relaxed rest pose angled inward & gently down
+      let lx = baseLeftPos.x + swayX + aimX * 0.45;
+      let ly = baseLeftPos.y + idleBreath - bobY + aimY * 0.45;
+      let lz = baseLeftPos.z + swingZ + aimZ * 0.4;
+      let lRx = 0.08 - stride * 0.05;
+      let lRy = Math.PI - 0.34;
+      let lRz = -0.22;
+      let lWristX = 0.08;
+      let lWristZ = 0;
+      let lCurl = 0.42;
 
-      if (snapTimer >= 0) {
-        snapTimer += dt;
-        if (snapTimer < 0.22) {
-          const p = snapTimer / 0.22;
-          lTarget.x = THREE.MathUtils.lerp(-0.3, -0.09, p);
-          lTarget.y = -0.16;
-          lTarget.z = -0.42;
-          lTarget.rz = -0.38;
-          rTarget.x = THREE.MathUtils.lerp(0.3, 0.12, p);
-          rTarget.y = -0.15 + p * 0.06;
-          rTarget.z = -0.41;
-          rTarget.curl = -0.58;
-        } else if (snapTimer < 0.36) {
-          if (!snapImpactFired) {
-            snapImpactFired = true;
-            snapCallback?.();
-          }
-          lTarget.x = -0.11;
-          lTarget.y = -0.16;
-          rTarget.x = 0.23;
-          rTarget.y = -0.11;
-          rTarget.rz = 0.34;
-          rTarget.curl = -0.05;
-        } else if (snapTimer < 0.62) {
-          const p = (snapTimer - 0.36) / 0.26;
-          lTarget.x = THREE.MathUtils.lerp(-0.11, -0.3, p);
-          rTarget.x = THREE.MathUtils.lerp(0.23, 0.3, p);
-          rTarget.y = THREE.MathUtils.lerp(-0.11, -0.225, p);
-        } else {
-          snapTimer = -1;
-        }
-        applyArmLerp(left, lTarget, 1 - Math.exp(-18 * dt));
-        applyArmLerp(right, rTarget, 1 - Math.exp(-18 * dt));
-        return;
+      let rx = baseRightPos.x + swayX + aimX;
+      let ry = baseRightPos.y - idleBreath - bobY + aimY;
+      let rz = baseRightPos.z - swingZ + aimZ;
+      let rRx = 0.08 - stride * 0.05 + (hoverActive ? 0.06 : 0);
+      let rRy = Math.PI + 0.34 - aimX * 1.4;
+      let rRz = 0.22;
+      let rWristX = 0.08;
+      let rWristZ = 0;
+      let rCurl = hoverActive ? 0.56 : 0.42;
+
+      if (gloveSnapTimer > 0) {
+        gloveSnapTimer = Math.max(0, gloveSnapTimer - dt);
+        const snap = Math.sin((1 - gloveSnapTimer / 0.36) * Math.PI);
+        lx += 0.075 * snap;
+        rx -= 0.075 * snap;
+        ly += 0.055 * snap;
+        ry += 0.055 * snap;
+        lWristZ = -0.35 * snap;
+        rWristZ = 0.35 * snap;
+        lCurl = Math.max(lCurl, 0.85 * snap);
+        rCurl = Math.max(rCurl, 0.85 * snap);
       }
 
-      if (activeGesture !== 'idle') {
-        gestureTime += dt;
-        const t = Math.min(1, gestureTime / Math.max(0.01, gestureDuration));
-        const arc = Math.sin(t * Math.PI);
+      hideAllProps();
 
-        if (activeGesture === 'grind') {
-          // Two-hand barista tamp & portafilter twist raised clearly into foreground
-          const press = Math.sin(t * Math.PI * 2) * 0.5 + 0.5;
-          lTarget.x = -0.18 - arc * 0.05;
-          lTarget.y = -0.11 + arc * 0.06 - press * 0.04;
-          lTarget.z = -0.52 - arc * 0.06;
-          lTarget.rx = 0.28 + press * 0.22;
-          lTarget.rz = -0.26;
-          lTarget.curl = -0.68;
+      if (actionTimer > 0) {
+        actionTimer = Math.max(0, actionTimer - dt);
+        const t = 1 - actionTimer / 0.56; // 0 -> 1
+        const pulse = Math.sin(t * Math.PI);
 
-          rTarget.x = 0.14 - arc * 0.1;
-          rTarget.y = -0.09 + arc * 0.07 - press * 0.05;
-          rTarget.z = -0.54 - arc * 0.05;
-          rTarget.rx = 0.34 + press * 0.18;
-          rTarget.ry = -0.45 + Math.sin(t * Math.PI * 3) * 0.25;
-          rTarget.curl = -0.74;
-        } else if (activeGesture === 'boil') {
-          // Left hand dials Bunsen valve smoothly while right hand hovers watchfully over flask
-          lTarget.x = -0.16;
-          lTarget.y = -0.11 + arc * 0.06;
-          lTarget.z = -0.56;
-          lTarget.rx = 0.22;
-          lTarget.rz = -0.3 + Math.sin(t * Math.PI * 4) * 0.35;
-          lTarget.curl = -0.55;
-
-          rTarget.x = 0.16;
-          rTarget.y = -0.09 + arc * 0.08;
-          rTarget.z = -0.52;
-          rTarget.rx = 0.18;
-          rTarget.ry = -0.32;
-          rTarget.curl = -0.18;
-        } else if (activeGesture === 'steam') {
-          // Right hand swirls milk pitcher; left hand opens steam wand
-          const swirl = t * Math.PI * 4;
-          lTarget.x = -0.17;
-          lTarget.y = -0.1 + arc * 0.06;
-          lTarget.z = -0.52;
-          lTarget.rz = -0.42;
-          lTarget.curl = -0.58;
-
-          rTarget.x = 0.16 + Math.cos(swirl) * 0.045 * arc;
-          rTarget.y = -0.1 + Math.sin(swirl) * 0.035 * arc + arc * 0.05;
-          rTarget.z = -0.55;
-          rTarget.rx = 0.32;
-          rTarget.rz = 0.42 * arc;
-          rTarget.curl = -0.66;
-        } else if (activeGesture === 'pipette') {
-          // Right hand raises precision dropper & pinches 2 crisp drops
-          const dropPulse = Math.sin(t * Math.PI * 4) > 0.2 ? 1 : 0;
-          lTarget.x = -0.2;
-          lTarget.y = -0.15 + arc * 0.04;
-          lTarget.z = -0.5;
-          lTarget.curl = -0.42;
-
-          rTarget.x = 0.12;
-          rTarget.y = -0.05 + arc * 0.1 - dropPulse * 0.018;
-          rTarget.z = -0.56;
-          rTarget.rx = -0.16 - dropPulse * 0.14;
-          rTarget.ry = -0.36;
-          rTarget.rz = 0.28;
-          rTarget.curl = -0.45 - dropPulse * 0.32;
-        } else if (activeGesture === 'edible') {
-          // Right hand reaches to pastry case and slides snack onto tray
-          rTarget.x = 0.22 - arc * 0.14;
-          rTarget.y = -0.12 + arc * 0.06;
-          rTarget.z = -0.56 - arc * 0.05;
-          rTarget.rx = 0.25;
-          rTarget.ry = -0.18;
-          rTarget.curl = -0.56;
-        } else if (activeGesture === 'serve') {
-          // Both hands lift & push the finished cup confidently forward to the serving window
-          lTarget.x = -0.14;
-          lTarget.y = -0.09 + arc * 0.09;
-          lTarget.z = -0.52 - arc * 0.14;
-          lTarget.rx = 0.04 + arc * 0.16;
-          lTarget.ry = 0.42;
-          lTarget.curl = -0.52;
-
-          rTarget.x = 0.14;
-          rTarget.y = -0.09 + arc * 0.09;
-          rTarget.z = -0.52 - arc * 0.14;
-          rTarget.rx = 0.04 + arc * 0.16;
-          rTarget.ry = -0.42;
-          rTarget.curl = -0.52;
-        } else if (activeGesture === 'dump') {
-          // Quick flick/pour toss to dump ruined batch
-          rTarget.x = 0.24 + arc * 0.08;
-          rTarget.y = -0.14 + arc * 0.06;
-          rTarget.z = -0.48;
-          rTarget.rz = 0.95 * arc;
-          rTarget.curl = -0.62;
+        if (actionStation === 'grinder') {
+          tamperProp.visible = true;
+          const tampBounce = Math.sin(t * Math.PI * 2) * 0.018 * pulse;
+          rx -= 0.1 * pulse;
+          ry += 0.085 * pulse - tampBounce;
+          rz -= 0.055 * pulse;
+          rRx += 0.22 * pulse;
+          rWristX = -0.25 * pulse;
+          rCurl = 0.92;
+          // Left hand steadies portafilter edge
+          lx += 0.06 * pulse;
+          ly += 0.03 * pulse;
+          lCurl = 0.72;
+        } else if (actionStation === 'bunsen') {
+          timerProp.visible = true;
+          rx -= 0.08 * pulse;
+          ry += 0.095 * pulse;
+          rz -= 0.04 * pulse;
+          rRx += 0.34 * pulse;
+          rRy -= 0.18 * pulse;
+          rCurl = 0.85;
+          watchNeedle.rotation.z = -elapsed * 6.5;
+        } else if (actionStation === 'milk') {
+          pitcherProp.visible = true;
+          const pourTilt = Math.sin(t * Math.PI) * 0.65;
+          rx -= 0.11 * pulse;
+          ry += 0.09 * pulse;
+          rz -= 0.05 * pulse;
+          rWristZ = pourTilt;
+          rRx += 0.18 * pulse;
+          rCurl = 0.88;
+        } else if (actionStation === 'pipette') {
+          pipetteProp.visible = true;
+          const dropPulse = Math.sin(t * Math.PI * 3) * 0.012;
+          rx -= 0.12 * pulse;
+          ry += 0.105 * pulse + dropPulse;
+          rz -= 0.06 * pulse;
+          rRx += 0.28 * pulse;
+          rWristX = -0.35 * pulse;
+          rCurl = 0.96;
+        } else if (actionStation === 'edibles') {
+          edibleProp.visible = true;
+          rx -= 0.09 * pulse;
+          ry += 0.075 * pulse;
+          rz -= 0.065 * pulse;
+          rRx += 0.18 * pulse;
+          rCurl = 0.84;
+        } else if (actionStation === 'window') {
+          serveCupProp.visible = true;
+          rx -= 0.11 * pulse;
+          ry += 0.095 * pulse;
+          rz -= 0.09 * pulse;
+          rRx += 0.15 * pulse;
+          rCurl = 0.78;
+          lx += 0.05 * pulse;
+          ly += 0.035 * pulse;
+          lCurl = 0.52;
         }
-
-        if (gestureTime >= gestureDuration) {
-          activeGesture = 'idle';
-          gestureTime = 0;
-        }
-        applyArmLerp(left, lTarget, 1 - Math.exp(-15 * dt));
-        applyArmLerp(right, rTarget, 1 - Math.exp(-15 * dt));
-        return;
+      } else if (isBoiling) {
+        // Live Bunsen monitoring stance: brass stopwatch raised cleanly in right hand!
+        timerProp.visible = true;
+        watchNeedle.rotation.z = -elapsed * 5.2;
+        rx -= 0.065;
+        ry += 0.08 + Math.sin(elapsed * 5.5) * 0.005;
+        rz -= 0.025;
+        rRx += 0.32;
+        rRy -= 0.18;
+        rCurl = 0.86;
+        // Left hand poised steadily over Bunsen valve
+        ly += 0.025;
+        lCurl = 0.58;
       }
 
-      const k = 1 - Math.exp(-9.5 * dt);
-      applyArmLerp(left, lTarget, k);
-      applyArmLerp(right, rTarget, k);
+      const k = 1 - Math.exp(-18 * dt);
+      left.root.position.x += (lx - left.root.position.x) * k;
+      left.root.position.y += (ly - left.root.position.y) * k;
+      left.root.position.z += (lz - left.root.position.z) * k;
+      left.root.rotation.x += (lRx - left.root.rotation.x) * k;
+      left.root.rotation.y += (lRy - left.root.rotation.y) * k;
+      left.root.rotation.z += (lRz - left.root.rotation.z) * k;
+      left.wrist.rotation.x += (lWristX - left.wrist.rotation.x) * k;
+      left.wrist.rotation.z += (lWristZ - left.wrist.rotation.z) * k;
+
+      right.root.position.x += (rx - right.root.position.x) * k;
+      right.root.position.y += (ry - right.root.position.y) * k;
+      right.root.position.z += (rz - right.root.position.z) * k;
+      right.root.rotation.x += (rRx - right.root.rotation.x) * k;
+      right.root.rotation.y += (rRy - right.root.rotation.y) * k;
+      right.root.rotation.z += (rRz - right.root.rotation.z) * k;
+      right.wrist.rotation.x += (rWristX - right.wrist.rotation.x) * k;
+      right.wrist.rotation.z += (rWristZ - right.wrist.rotation.z) * k;
+
+      for (let i = 0; i < 4; i++) {
+        const lTarget = lCurl + i * 0.05;
+        const rTarget = rCurl + i * 0.05;
+        left.fingers[i].rotation.x += (lTarget - left.fingers[i].rotation.x) * k;
+        right.fingers[i].rotation.x += (rTarget - right.fingers[i].rotation.x) * k;
+      }
     },
     dispose() {
       disposeObject3D(group);
@@ -413,69 +509,4 @@ export function createWalterFirstPersonRig(): WalterFirstPersonRig {
   };
 }
 
-export function createWalterPortraitBust(): { group: THREE.Group; setHatVisible: (v: boolean) => void; dispose: () => void } {
-  const group = new THREE.Group();
-  const faceTex = createProceduralFaceTexture({
-    skinHex: WALTER_PALETTE.skinHex,
-    eyeHex: '#4E6B53',
-    browHex: '#4E3726',
-    goateeHex: WALTER_PALETTE.goateeHex,
-    cheekLines: true,
-  });
-  const head = createSculptedHead(faceTex, WALTER_PALETTE.skinColor);
-  head.position.y = 0.24;
-
-  // Wireframe glasses with lenses and temple arms
-  const wireMat = new THREE.MeshStandardMaterial({ color: 0xb08d57, roughness: 0.22, metalness: 0.92 });
-  const lensMat = new THREE.MeshPhysicalMaterial({
-    color: 0xe8f4f8,
-    roughness: 0.08,
-    transmission: 0.72,
-    transparent: true,
-    opacity: 0.32,
-  });
-  for (const side of [-1, 1]) {
-    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.027, 0.0028, 8, 18), wireMat);
-    rim.position.set(side * 0.036, 0.012, 0.106);
-    const lens = new THREE.Mesh(new THREE.CircleGeometry(0.025, 16), lensMat);
-    lens.position.set(side * 0.036, 0.012, 0.106);
-    const temple = new THREE.Mesh(new THREE.BoxGeometry(0.003, 0.003, 0.095), wireMat);
-    temple.position.set(side * 0.064, 0.014, 0.056);
-    head.add(rim, lens, temple);
-  }
-  const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.0035, 0.0035), wireMat);
-  bridge.position.set(0, 0.015, 0.107);
-  head.add(bridge);
-
-  // Toggleable Part 2 black porkpie hat with silk ribbon band
-  const hatGroup = new THREE.Group();
-  const hatMat = createFabricPBRMaterial({ color: WALTER_PALETTE.porkpieBlack, pattern: 'canvas', roughness: 0.88 });
-  const ribbonMat = new THREE.MeshStandardMaterial({ color: 0x0b0c0e, roughness: 0.45 });
-  const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.165, 0.17, 0.013, 24), hatMat);
-  brim.position.y = 0.096;
-  const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.108, 0.122, 0.082, 24), hatMat);
-  crown.position.y = 0.136;
-  const ribbon = new THREE.Mesh(new THREE.CylinderGeometry(0.121, 0.123, 0.022, 24), ribbonMat);
-  ribbon.position.y = 0.108;
-  hatGroup.add(brim, crown, ribbon);
-  hatGroup.visible = false;
-  head.add(hatGroup);
-
-  const shoulders = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.15, 0.19, 0.19, 18),
-    createFabricPBRMaterial({ color: WALTER_PALETTE.oliveTwill, pattern: 'cotton', repeatX: 2, repeatY: 2 })
-  );
-  shoulders.scale.set(1.12, 1, 0.72);
-  shoulders.position.y = 0.06;
-
-  group.add(shoulders, head);
-  return {
-    group,
-    setHatVisible(v) {
-      hatGroup.visible = v;
-    },
-    dispose() {
-      disposeObject3D(group);
-    },
-  };
-}
+export const createWalterFirstPersonRig = createWalterRoastHands;
