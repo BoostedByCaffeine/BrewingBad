@@ -75,6 +75,8 @@ export function DevCheatDrawer({
               <button type="button" onClick={() => onDevAction('spawn_jolz')} className="py-2 px-2.5 rounded bg-[#00E5FF]/20 border border-[#00E5FF]/40 hover:bg-[#00E5FF]/35 text-white font-semibold cursor-pointer">Jolz & Duminiki</button>
               <button type="button" onClick={() => onDevAction('spawn_runner', 'batcher')} className="py-2 px-2.5 rounded bg-white/8 hover:bg-white/14 text-white cursor-pointer">Batcher (Moped)</button>
               <button type="button" onClick={() => onDevAction('spawn_runner', 'skinny_latte')} className="py-2 px-2.5 rounded bg-white/8 hover:bg-white/14 text-white cursor-pointer">Skinny Latte (BMX)</button>
+              <button type="button" onClick={() => onDevAction('trigger_krazy_promo')} className="py-2 px-2.5 rounded bg-[#F59E0B]/20 border border-[#F59E0B]/40 hover:bg-[#F59E0B]/35 text-white cursor-pointer">Krazy $1 Promo</button>
+              <button type="button" onClick={() => onDevAction('poach_customer')} className="py-2 px-2.5 rounded bg-[#00E5FF]/15 border border-[#00E5FF]/35 hover:bg-[#00E5FF]/30 text-white cursor-pointer">Poach Shopper</button>
               <button type="button" onClick={() => onDevAction('spawn_sprout')} className="py-2 px-2.5 rounded bg-white/8 hover:bg-white/14 text-[#00E5FF] cursor-pointer col-span-2">Spawn Desert Sprout (Pixelilo)</button>
             </div>
           </div>

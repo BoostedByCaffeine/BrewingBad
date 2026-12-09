@@ -19,6 +19,8 @@ interface HUDControllerProps {
   onToggleFullscreen: () => void;
   onPause: () => void;
   onCycleStereo: (next: StereoStationId) => void;
+  onToggleJesseAutoPrep: () => void;
+  onToggleCabPeek: () => void;
 }
 
 export function HUDController({
@@ -37,6 +39,8 @@ export function HUDController({
   onToggleFullscreen,
   onPause,
   onCycleStereo,
+  onToggleJesseAutoPrep,
+  onToggleCabPeek,
 }: HUDControllerProps) {
   const stopProp = (e: React.PointerEvent) => e.stopPropagation();
 
@@ -122,6 +126,25 @@ export function HUDController({
               </>
             )}
           </div>
+
+          {/* Stage 1 Live Rival Shop War Telemetry (clean unboxed text row) */}
+          {snap.stageId === 1 && (
+            <div className="mt-1.5 flex items-center gap-2 text-[11px] text-[#9CA3AF] tabular-nums" data-testid="hud-rival-status">
+              <span>
+                Krazy Line <strong className={snap.krazyPromoActive ? 'text-[#EF4444]' : 'text-[#F59E0B]'}>{snap.krazyQueueLength}</strong>
+              </span>
+              <span className="text-white/20">·</span>
+              <span>
+                Poached <strong className="text-[#00E5FF]">{snap.customersPoached}</strong>
+              </span>
+              {snap.krazyPromoActive && (
+                <>
+                  <span className="text-white/20">·</span>
+                  <span className="font-display font-bold uppercase text-[#EF4444]">$1 Promo</span>
+                </>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Top-Center Alert Banners (only shown during live events) */}
@@ -259,17 +282,32 @@ export function HUDController({
             </button>
           </div>
 
-          {/* Dashboard Stereo Station Switcher */}
-          <button
-            type="button"
-            onClick={() => onCycleStereo(nextStation.id)}
-            className="hud-surface px-3 py-1.5 rounded-lg text-[11px] text-[#D1D5DB] hover:border-[#00E5FF]/50 flex items-center gap-2 transition-colors cursor-pointer"
-            title="Switch Dashboard Stereo Station"
-          >
-            <SvgIcon id="ico-music" className="w-3.5 h-3.5 text-[#F59E0B]" />
-            <span className="font-medium text-white">{currentStation.name}</span>
-            <span className="text-[#9CA3AF] tabular-nums">{currentStation.bpm} BPM</span>
-          </button>
+          {/* Dashboard Stereo Station Switcher + Cab Lookout [C] */}
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onToggleCabPeek}
+              data-testid="toggle-cab-peek"
+              className={`hud-surface px-2.5 py-1.5 rounded-lg text-[11px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
+                snap.cabPeekActive
+                  ? 'border-[#00E5FF] text-[#00E5FF]'
+                  : 'text-[#D1D5DB] hover:border-white/30 hover:text-white'
+              }`}
+              title="Toggle Driver's Cab Windshield Lookout (C)"
+            >
+              <span>{snap.cabPeekActive ? 'Lab Bench [C]' : 'Cab View [C]'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onCycleStereo(nextStation.id)}
+              className="hud-surface px-3 py-1.5 rounded-lg text-[11px] text-[#D1D5DB] hover:border-[#00E5FF]/50 flex items-center gap-2 transition-colors cursor-pointer"
+              title="Switch Dashboard Stereo Station"
+            >
+              <SvgIcon id="ico-music" className="w-3.5 h-3.5 text-[#F59E0B]" />
+              <span className="font-medium text-white">{currentStation.name}</span>
+              <span className="text-[#9CA3AF] tabular-nums">{currentStation.bpm} BPM</span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -383,17 +421,34 @@ export function HUDController({
               </span>
             </div>
 
-            {/* 1-Click Dump Cup Recovery */}
-            <button
-              type="button"
-              onClick={onDumpCup}
-              disabled={!snap.cup.bean && !snap.boilerActive}
-              aria-label="Dump Cup"
-              className="px-2.5 py-1.5 rounded-lg border border-white/12 hover:border-[#EF4444]/60 text-xs text-[#D1D5DB] hover:text-[#EF4444] disabled:opacity-35 flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <SvgIcon id="ico-trash" className="w-3.5 h-3.5" />
-              <span>Dump Cup</span>
-            </button>
+            {/* Partner Status + Auto-Prep Toggle + Dump Cup */}
+            <div className="flex items-center gap-2.5">
+              <span className="text-[11px] text-[#D1D5DB] whitespace-nowrap" data-testid="hud-jesse-status">
+                Jesse · <strong className="text-[#F59E0B] font-semibold">{snap.jesseStatus}</strong>
+              </span>
+              <button
+                type="button"
+                onClick={onToggleJesseAutoPrep}
+                data-testid="toggle-jesse-autoprep"
+                className={`px-2 py-1 rounded-md border text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  snap.jesseAutoPrep
+                    ? 'border-[#10B981]/50 bg-[#0B5D34]/45 text-[#E5F6EB] hover:bg-[#0B5D34]/65'
+                    : 'border-white/15 bg-white/5 text-[#9CA3AF] hover:text-white'
+                }`}
+              >
+                {snap.jesseAutoPrep ? 'Auto-Prep: On' : 'Auto-Prep: Manual'}
+              </button>
+              <button
+                type="button"
+                onClick={onDumpCup}
+                disabled={!snap.cup.bean && !snap.boilerActive}
+                aria-label="Dump Cup"
+                className="px-2.5 py-1.5 rounded-lg border border-white/12 hover:border-[#EF4444]/60 text-xs text-[#D1D5DB] hover:text-[#EF4444] disabled:opacity-35 flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <SvgIcon id="ico-trash" className="w-3.5 h-3.5" />
+                <span>Dump Cup</span>
+              </button>
+            </div>
           </div>
 
           {/* Row 2: Station Action Buttons (1-5) + Quick Active Ingredient Selectors */}
@@ -495,6 +550,10 @@ export function HUDController({
                 <option value="none">No Reagent</option>
               </select>
             </div>
+          </div>
+          <div className="flex items-center justify-between text-[10px] text-[#9CA3AF] pt-0.5 border-t border-white/8">
+            <span>WASD Move in RV · Right-Drag Look · 1-5 Quick Stations · C Cab Peek</span>
+            <span>Click Overhead Fan, Stereo, or Cab to Interact</span>
           </div>
         </div>
       </div>

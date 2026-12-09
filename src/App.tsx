@@ -158,17 +158,18 @@ export default function App() {
       } else if (lower === 'f') {
         openModal(activeModalRef.current === 'shop' ? 'none' : 'shop');
       } else if (activeModalRef.current === 'none') {
-        if (e.key === '1') engine.useStation('grinder');
-        else if (e.key === '2') engine.useStation('bunsen');
-        else if (e.key === '3') engine.useStation('milk');
-        else if (e.key === '4') engine.useStation('pipette');
-        else if (e.key === '5') engine.useStation('window');
+        if (lower === 'c') engine.toggleCabPeek();
+        else if (e.key === '1') engine.useStation('grinder', true);
+        else if (e.key === '2') engine.useStation('bunsen', true);
+        else if (e.key === '3') engine.useStation('milk', true);
+        else if (e.key === '4') engine.useStation('pipette', true);
+        else if (e.key === '5') engine.useStation('window', true);
         else if (e.key === ' ') {
           e.preventDefault();
           if (curSnap.boilerActive) {
             engine.stopBoilerExtraction();
           } else {
-            engine.useStation('bunsen');
+            engine.useStation('bunsen', true);
           }
         }
       }
@@ -230,6 +231,8 @@ export default function App() {
             onToggleFullscreen={handleToggleFullscreen}
             onPause={() => engineRef.current?.setPhase('paused')}
             onCycleStereo={(next: StereoStationId) => engineRef.current?.setStereoStation(next)}
+            onToggleJesseAutoPrep={() => engineRef.current?.toggleJesseAutoPrep()}
+            onToggleCabPeek={() => engineRef.current?.toggleCabPeek()}
           />
 
           <RecipeWindshield open={recipesOpen} onClose={() => setRecipesOpen(false)} />

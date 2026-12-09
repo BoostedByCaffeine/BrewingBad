@@ -44,6 +44,7 @@ export function createDefaultSave(): SaveDataV1 {
       bloomEnabled: true,
       vignetteEnabled: true,
       walterOutfit: 'hazmat',
+      jesseAutoPrep: true,
     },
     // Forward-compatible keys for Part 2-4 migrations (v1 -> v4)
     deaHeat: 0,

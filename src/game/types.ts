@@ -106,6 +106,7 @@ export interface SaveDataV1 {
     bloomEnabled: boolean;
     vignetteEnabled: boolean;
     walterOutfit: 'hazmat' | 'olive';
+    jesseAutoPrep: boolean;
   };
   // Pre-reserved forward-compatible keys for Parts 2-4 (v2 -> v4)
   deaHeat: number;
@@ -184,7 +185,7 @@ export interface FloatingTagEvent {
 
 export interface ProjectedBubble {
   id: string;
-  kind: 'customer' | 'runner' | 'sprout' | 'empty';
+  kind: 'customer' | 'runner' | 'sprout' | 'rival' | 'empty';
   x: number;
   y: number;
   visible: boolean;
@@ -244,6 +245,14 @@ export interface GameSnapshot {
   stats: SaveDataV1['stats'];
   settings: SaveDataV1['settings'];
   usedDevTools: boolean;
+  jesseStatus: string;
+  jesseAutoPrep: boolean;
+  cabPeekActive: boolean;
+  fanSpinning: boolean;
+  krazyQueueLength: number;
+  krazyPromoActive: boolean;
+  rivalSalesCount: number;
+  customersPoached: number;
   fps: number;
   rendererBackend: 'WebGPU' | 'WebGL2';
 }

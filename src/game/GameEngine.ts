@@ -4,7 +4,9 @@ import { EventDirector } from './core/EventDirector';
 import { FPSMonitor, GRAPHICS_PRESETS } from './core/GraphicsConfig';
 import { RaycastController } from './core/RaycastController';
 import { SaveManager } from './core/SaveManager';
+import { setProceduralDetailPreset } from './core/ProceduralPBRFactory';
 import { getIngredientById } from './data/ingredients';
+import { getRecipeById } from './data/recipes';
 import { getTerritoryById } from './data/territories';
 import { STEREO_STATIONS, UPGRADES } from './data/upgrades';
 import { BalanceEngine } from './systems/BalanceEngine';
@@ -25,8 +27,12 @@ import { createJesseDrinkmanRig, type JesseDrinkmanRig } from './assets/characte
 import { createKrazyBakeRig, type KrazyBakeRig } from './assets/characters/krazyBake';
 import { createGoldLowriderRig, type GoldLowriderRig } from './assets/characters/tucoSalamancafe';
 import { CustomerQueue } from './ai/CustomerQueue';
+import { JessePartnerController } from './ai/JessePartnerController';
+import { RivalShopTraffic } from './ai/RivalShopTraffic';
 import { StreetRunners } from './ai/StreetRunners';
 import { AudioEngine } from './audio/AudioEngine';
+import { RVFreeRoamController } from './core/RVFreeRoamController';
+import { resolveBubbleOverlaps } from '../ui/bubbleLayout';
 import type {
   BeanId,
   CompanionId,
@@ -90,12 +96,15 @@ export class GameEngine {
   private edibles: EdiblesStation;
   private walterRig: WalterFirstPersonRig;
   private jesseRig: JesseDrinkmanRig;
+  private jesseController: JessePartnerController;
   private krazyRig: KrazyBakeRig;
   private lowriderRig: GoldLowriderRig;
   private companions3D: DesertCompanions;
   private secretCats: SecretCats;
   private customerQueue: CustomerQueue;
   private streetRunners: StreetRunners;
+  private rivalTraffic: RivalShopTraffic;
+  private freeRoam = new RVFreeRoamController();
   private audio = new AudioEngine();
   private eventDirector = new EventDirector();
   private tutorial = new TutorialManager();
@@ -145,10 +154,8 @@ export class GameEngine {
   private floatingTagId = 1;
 
   // Camera choreography & shake
-  private camPos = new THREE.Vector3(6.8, 3.3, 6.2);
-  private camLook = new THREE.Vector3(0, 1.45, -0.5);
-  private readonly fpCamPos = new THREE.Vector3(-0.46, 1.74, 0.44);
-  private readonly fpCamLook = new THREE.Vector3(0.76, 1.38, -0.76);
+  private camPos = new THREE.Vector3(8.4, 3.0, 6.2);
+  private camLook = new THREE.Vector3(1.6, 1.5, -1.2);
   private trauma = 0;
   private hitstopTimer = 0;
 
@@ -172,6 +179,7 @@ export class GameEngine {
     this.container = container;
     this.callbacks = callbacks;
     this.save = SaveManager.load();
+    setProceduralDetailPreset(this.save.settings.graphicsPreset);
 
     this.canvas = document.createElement('canvas');
     this.canvas.className = 'block w-full h-full outline-none';
@@ -208,16 +216,27 @@ export class GameEngine {
     this.walterRig.group.visible = false;
     this.camera.add(this.walterRig.group);
 
-    // Jesse Drinkman standing beside prep bench inside RV
+    // Jesse Drinkman autonomous partner inside RV aisle (walks between stations & assists prep)
     this.jesseRig = createJesseDrinkmanRig();
-    this.jesseRig.group.position.set(-0.9, 0.49, -2.05);
-    this.jesseRig.group.rotation.y = 0.65;
     this.rv.group.add(this.jesseRig.group);
+    this.jesseController = new JessePartnerController(this.jesseRig, {
+      onAutoGrind: () => this.performJesseAutoGrind(),
+      onAutoMilk: () => this.performJesseAutoMilk(),
+      onBoilWarning: () => {
+        this.showModeBCallout(
+          'Jesse Drinkman',
+          'Temp Callout',
+          'jesse',
+          '#00E5FF',
+          'Yo, hitting the 94C sweet spot — tap Space to pull it clean!'
+        );
+      },
+    });
 
-    // Krazy-Bake (Stage 1 Rival outside shack)
+    // Krazy-Bake (Stage 1 Rival standing cleanly outside Krazy Cake shack)
     this.krazyRig = createKrazyBakeRig();
-    this.krazyRig.group.position.set(6.2, 0, -2.1);
-    this.krazyRig.group.rotation.y = -1.2;
+    this.krazyRig.group.position.set(5.95, 0, -0.95);
+    this.krazyRig.group.rotation.y = -1.15;
     this.scene.add(this.krazyRig.group);
 
     // Tuco's Pulsing Gold Lowrider (Stage 2 outside salvage lot)
@@ -233,10 +252,64 @@ export class GameEngine {
     this.rv.group.add(this.companions3D.group);
     this.scene.add(this.secretCats.group);
 
-    // Customer Queue & Street Runners
+    // Customer Queue, Street Runners & Live Stage 1 Rival Shop Traffic
     this.customerQueue = new CustomerQueue((lost) => this.handleCustomerWalkout(lost));
     this.streetRunners = new StreetRunners();
-    this.scene.add(this.customerQueue.group, this.streetRunners.group);
+    this.rivalTraffic = new RivalShopTraffic({
+      onKrazyServe: () => {
+        this.krazyRig.triggerServeCustomer();
+      },
+      onKrazySale: (turfDrain) => {
+        if (this.save.currentStage !== 1 || this.phase !== 'playing') return;
+        if (turfDrain > 0) {
+          const cur = this.save.turfByStage[1] ?? 0;
+          const next = Math.max(0, Math.round((cur - turfDrain) * 10) / 10);
+          this.save.turfByStage[1] = next;
+          this.krazyRig.setTurfPercent(next);
+        }
+        if (this.rivalTraffic.isPromoActive() || this.rivalTraffic.getRivalSalesCount() % 3 === 1) {
+          this.showModeBCallout(
+            'Krazy-Bake',
+            'Rival Sale',
+            'krazy',
+            '#F59E0B',
+            turfDrain > 0
+              ? `Krazy Cake just served a $1 donut combo! (-${turfDrain.toFixed(1)}% Turf) Brew high-purity cups to steal his line.`
+              : 'Krazy Cake is serving desert regulars across the lot — out-brew him!'
+          );
+        }
+      },
+      onPromoToggle: (active) => {
+        this.krazyRig.setPromoMegaphone(active);
+        if (active && this.phase === 'playing' && this.save.currentStage === 1) {
+          this.showModeBCallout(
+            'Krazy-Bake',
+            '$1 Flash Promo',
+            'krazy',
+            '#EF4444',
+            'KRAZY CAKE $1 DONUT FLASH SALE! Serve high-purity pours to poach customers right out of his line!'
+          );
+        }
+      },
+      onPoachedToRV: () => {
+        if (this.phase !== 'playing') return;
+        this.audio.getSfx()?.playPipetteDrop();
+        if (!this.customerQueue.getActive()) {
+          this.customerQueue.spawnCustomer({
+            stageId: this.save.currentStage,
+            unlockedItems: this.save.unlockedItems,
+          });
+        }
+        this.showModeBCallout(
+          'Jesse Drinkman',
+          'Customer Poached',
+          'jesse',
+          '#00E5FF',
+          "Yo! That aroma pulled a shopper straight out of Krazy Cake's line to our window!"
+        );
+      },
+    });
+    this.scene.add(this.customerQueue.group, this.streetRunners.group, this.rivalTraffic.group);
 
     // EventDirector interrupt hook
     this.eventDirector.setTriggerHandler((ev) => {
@@ -351,6 +424,26 @@ export class GameEngine {
       object: this.secretCats.desertSproutGroup,
       onClick: () => this.handleDesertSproutClick(),
     });
+    this.raycaster.registerTarget({
+      id: 'cab_peek',
+      label: "Driver's Cab Peek [C]",
+      object: this.rv.cabInteractGroup,
+      onClick: () => this.toggleCabPeek(),
+    });
+    this.raycaster.registerTarget({
+      id: 'ceiling_fan',
+      label: 'Ceiling Exhaust Fan',
+      object: this.rv.ceilingFanGroup,
+      onClick: () => this.toggleCeilingFan(),
+    });
+    this.raycaster.registerTarget({
+      id: 'stereo',
+      label: 'Dashboard Stereo (Switch Track)',
+      object: this.rv.stereoGroup,
+      onClick: () => this.cycleStereoFromProp(),
+    });
+
+    this.freeRoam.attach(this.canvas, () => this.phase === 'playing' && !this.modalPauseLock && !this.dialogueModeA);
 
     this.syncStageWorld(this.save.currentStage);
     this.syncVisualUnlocks();
@@ -394,11 +487,13 @@ export class GameEngine {
       this.krazyRig.group.visible = true;
       this.krazyRig.setTurfPercent(this.save.turfByStage[1] ?? 0);
       this.lowriderRig.group.visible = false;
+      this.rivalTraffic.resetForStage(1, true);
     } else {
       this.worldComposer.mountBackdrop(new Stage2Junkyard());
       this.krazyRig.group.visible = false;
       this.lowriderRig.group.visible = true;
       this.lowriderRig.setHydraulicPulse(true, this.audio.getStationBpm());
+      this.rivalTraffic.resetForStage(2, false);
     }
   }
 
@@ -492,6 +587,9 @@ export class GameEngine {
     this.desertSproutActive = false;
     this.secretCats.setDesertSproutVisible(false);
     this.desertSproutTimer = 36;
+    this.jesseController.resetShift();
+    this.freeRoam.resetToBench(true);
+    this.rivalTraffic.resetForStage(this.save.currentStage, true);
     this.rv.updateCupVisual({ hasBean: false, brewed: false, burnt: false, hasMilk: false, reagent: 'none' });
 
     // Spawn first customer promptly so the window feels alive
@@ -499,6 +597,128 @@ export class GameEngine {
       stageId: this.save.currentStage,
       unlockedItems: this.save.unlockedItems,
     });
+  }
+
+  toggleCabPeek(): void {
+    if (this.phase !== 'playing' || this.modalPauseLock || this.dialogueModeA) return;
+    this.audio.unlock();
+    this.audio.getSfx()?.playClick();
+    const active = this.freeRoam.toggleCabPeek();
+    if (active) {
+      this.showModeBCallout(
+        'Walter Roast',
+        'Cab Lookout',
+        'walter',
+        '#10B981',
+        'Checking the desert approach through the windshield. Press [C] or WASD to step back to the lab bench.'
+      );
+    }
+    this.emitSnapshot();
+  }
+
+  toggleCeilingFan(): void {
+    if (this.phase !== 'playing' || this.modalPauseLock || this.dialogueModeA) return;
+    this.audio.unlock();
+    this.audio.getSfx()?.playClick();
+    const next = !this.rv.isFanSpinning();
+    this.rv.setFanSpinning(next);
+    this.showModeBCallout(
+      'Jesse Drinkman',
+      'RV Exhaust Fan',
+      'jesse',
+      next ? '#00E5FF' : '#9CA3AF',
+      next ? 'Roof vent spinning — keeps the roast fumes rolling out the chimney.' : 'Exhaust fan off — nice and quiet in the lab.'
+    );
+    this.emitSnapshot();
+  }
+
+  private cycleStereoFromProp(): void {
+    if (this.phase !== 'playing' || this.modalPauseLock || this.dialogueModeA) return;
+    const idx = STEREO_STATIONS.findIndex((s) => s.id === this.save.activeStereoStation);
+    const next = STEREO_STATIONS[(idx + 1) % STEREO_STATIONS.length];
+    this.setStereoStation(next.id);
+    this.jesseRig.triggerFistPump();
+    this.showModeBCallout(
+      'Jesse Drinkman',
+      'Dashboard Stereo',
+      'jesse',
+      '#F59E0B',
+      `Tuning to ${next.name} (${next.bpm} BPM) — yeah, that's the groove!`
+    );
+  }
+
+  toggleJesseAutoPrep(): void {
+    this.audio.unlock();
+    this.audio.getSfx()?.playClick();
+    this.save.settings.jesseAutoPrep = !this.save.settings.jesseAutoPrep;
+    SaveManager.save(this.save);
+    this.showModeBCallout(
+      'Jesse Drinkman',
+      this.save.settings.jesseAutoPrep ? 'Auto-Prep Active' : 'Manual Mode',
+      'jesse',
+      this.save.settings.jesseAutoPrep ? '#10B981' : '#9CA3AF',
+      this.save.settings.jesseAutoPrep
+        ? "Got your back, Mr. Roast — I'll dose beans and steam milk whenever you're busy!"
+        : "Copy that — hands off the bench. I'll keep watch on the window and stereo."
+    );
+    this.emitSnapshot();
+  }
+
+  private performJesseAutoGrind(): boolean {
+    if (this.cup.bean || this.boilerActive || this.phase !== 'playing') return false;
+    if ((this.save.inventory[this.selectedBean] ?? 0) <= 0) return false;
+    this.save.inventory[this.selectedBean] -= 1;
+    this.cup.bean = this.selectedBean;
+    this.cup.water = (this.save.inventory[this.selectedWater] ?? 0) > 0 ? this.selectedWater : 'rv_water';
+    if ((this.save.inventory[this.cup.water] ?? 0) > 0) {
+      this.save.inventory[this.cup.water] -= 1;
+    }
+    this.grinder.triggerGrindPulse();
+    this.audio.getSfx()?.playGrind();
+    this.rv.updateCupVisual({
+      hasBean: true,
+      brewed: this.cup.brewed,
+      burnt: this.cup.burntSludge,
+      hasMilk: this.cup.milk !== 'none',
+      reagent: this.cup.reagent,
+    });
+    this.showModeBCallout(
+      'Jesse Drinkman',
+      'Auto-Prep',
+      'jesse',
+      '#F59E0B',
+      'Grounds are dosed in the flask — light the Bunsen [2] whenever ready!'
+    );
+    this.emitSnapshot();
+    return true;
+  }
+
+  private performJesseAutoMilk(): boolean {
+    if (!this.cup.brewed || this.cup.burntSludge || this.cup.milk !== 'none' || this.phase !== 'playing') {
+      return false;
+    }
+    const milkChoice: MilkId = this.selectedMilk !== 'none' ? this.selectedMilk : 'whole_milk';
+    if ((this.save.inventory[milkChoice] ?? 0) <= 0) return false;
+    this.save.inventory[milkChoice] -= 1;
+    this.cup.milk = milkChoice;
+    this.pipette.triggerMilkPulse();
+    this.audio.getSfx()?.playMilkSteam();
+    this.rv.updateCupVisual({
+      hasBean: Boolean(this.cup.bean),
+      brewed: this.cup.brewed,
+      burnt: this.cup.burntSludge,
+      hasMilk: true,
+      reagent: this.cup.reagent,
+    });
+    this.showModeBCallout(
+      'Jesse Drinkman',
+      'Auto-Prep',
+      'jesse',
+      '#10B981',
+      'Silky microfoam poured — add reagents [4] or pass it out the window [5]!'
+    );
+    this.emitSnapshot();
+    return true;
   }
 
   setPhase(next: GamePhase): void {
@@ -512,12 +732,6 @@ export class GameEngine {
       this.audio.setStation('dusty_slide');
     } else if (next === 'playing') {
       this.audio.setStation(this.save.activeStereoStation);
-      if (this.camPos.distanceTo(this.fpCamPos) > 1.8) {
-        this.camPos.copy(this.fpCamPos);
-        this.camLook.copy(this.fpCamLook);
-        this.camera.position.copy(this.camPos);
-        this.camera.lookAt(this.camLook);
-      }
     }
     this.emitSnapshot();
   }
@@ -538,10 +752,14 @@ export class GameEngine {
     this.emitSnapshot();
   }
 
-  useStation(station: StationId): void {
+  useStation(station: StationId, glideCamera = false): void {
     if (this.phase !== 'playing' || this.modalPauseLock || this.dialogueModeA) return;
     this.audio.unlock();
     this.activeStation = station;
+
+    if (glideCamera || this.freeRoam.isCabPeekActive()) {
+      this.freeRoam.glideToPreset(station);
+    }
 
     if (station === 'grinder') {
       if (this.cup.bean) {
@@ -559,6 +777,7 @@ export class GameEngine {
       if ((this.save.inventory[this.cup.water] ?? 0) > 0) {
         this.save.inventory[this.cup.water] -= 1;
       }
+      this.walterRig.triggerAction('grind');
       this.grinder.triggerGrindPulse();
       this.audio.getSfx()?.playGrind();
       this.advanceTutorialIfNeeded('grinder');
@@ -571,6 +790,7 @@ export class GameEngine {
         this.showModeBCallout('Walter Roast', 'Lab Note', 'walter', '#10B981', 'Extraction complete. Add Milk [3], Reagent [4], or Serve [5].');
         return;
       }
+      this.walterRig.triggerAction('boil');
       if (!this.boilerActive) {
         this.boilerActive = true;
         this.boilerTempC = 72;
@@ -591,6 +811,7 @@ export class GameEngine {
         }
         this.save.inventory[this.selectedMilk] -= 1;
         this.cup.milk = this.selectedMilk;
+        this.walterRig.triggerAction('steam');
         this.pipette.triggerMilkPulse();
         this.audio.getSfx()?.playMilkSteam();
       }
@@ -614,6 +835,7 @@ export class GameEngine {
       } else {
         this.cup.reagentDrops += 1;
       }
+      this.walterRig.triggerAction('pipette');
       this.pipette.triggerDropPulse();
       this.audio.getSfx()?.playPipetteDrop();
       if (this.cup.reagent === 'blue_syrup' && this.cup.reagentDrops === 2) {
@@ -631,6 +853,7 @@ export class GameEngine {
       }
       this.save.inventory[edibleKey] -= 1;
       this.cup.edible = edibleKey;
+      this.walterRig.triggerAction('edible');
       this.audio.getSfx()?.playClick();
       if (edibleKey === 'chili_brownie') {
         this.customerQueue.restorePatience(25);
@@ -653,6 +876,7 @@ export class GameEngine {
     if (!this.boilerActive) return;
     this.boilerActive = false;
     this.particles.setBoilerActive(false);
+    this.walterRig.triggerAction('boil');
     this.cup.brewed = true;
     this.cup.brewTempC = Math.round(this.boilerTempC * 10) / 10;
     this.cup.burntSludge = this.cup.brewTempC > 100;
@@ -682,6 +906,7 @@ export class GameEngine {
 
   dumpCup(): void {
     this.audio.unlock();
+    this.walterRig.triggerAction('dump');
     this.audio.getSfx()?.playDumpSludge();
     this.boilerActive = false;
     this.boilerTempC = 72;
@@ -756,10 +981,26 @@ export class GameEngine {
       this.walterRig.triggerGloveSnap();
       this.particles.emitBlueCremaBurst(1.1, 1.35, -0.05);
       this.audio.getSfx()?.playCrystalline99();
-    } else if (evaluation.totalPayout > 0) {
-      this.audio.getSfx()?.playCashRegister();
     } else {
-      this.audio.getSfx()?.playDumpSludge();
+      this.walterRig.triggerAction('serve');
+      if (evaluation.totalPayout > 0) {
+        this.audio.getSfx()?.playCashRegister();
+      } else {
+        this.audio.getSfx()?.playDumpSludge();
+      }
+    }
+
+    // Stage 1 Live Rival Competition: great pours can visibly poach a customer from Krazy Cake's queue!
+    if (this.save.currentStage === 1 && !evaluation.isBurntSludge && evaluation.purity >= 72) {
+      const avgPurity = this.shiftCupsServed > 0 ? this.shiftPuritySum / this.shiftCupsServed : evaluation.purity;
+      this.rivalTraffic.tryPoachCustomer({
+        avgPurity,
+        streak: this.streak,
+        rvQueueLength: this.customerQueue.getActive() ? 1 : 0,
+        krazyQueueLength: this.rivalTraffic.getQueueLength(),
+        krazyPromoActive: this.rivalTraffic.isPromoActive(),
+        turfPercent: nextTurf,
+      });
     }
 
     // Boss & Easter Egg Reactions
@@ -1029,10 +1270,12 @@ export class GameEngine {
     this.syncAudioSettings();
     this.walterRig.setOutfit(this.save.settings.walterOutfit);
     if (patch.graphicsPreset) {
+      setProceduralDetailPreset(patch.graphicsPreset);
       this.rendererBundle?.applyPreset(patch.graphicsPreset);
       const cfg = GRAPHICS_PRESETS[patch.graphicsPreset];
       this.worldComposer.setShadowMapSize(cfg.shadowMapSize);
       this.worldComposer.setClutterScale(cfg.clutterScale);
+      this.syncStageWorld(this.save.currentStage);
     }
     if (typeof patch.bloomEnabled === 'boolean') {
       this.rendererBundle?.setBloomEnabled(patch.bloomEnabled);
@@ -1216,6 +1459,26 @@ export class GameEngine {
         this.secretCats.setDesertSproutVisible(true);
         this.showModeBCallout('Desert Sprout', 'Easter Egg Spotted', 'pixelilo', '#00E5FF', 'A glowing pixel flower sprouted outside the serving window — click it to unlock Pixelilo!');
         break;
+      case 'trigger_krazy_promo':
+        if (this.save.currentStage === 1) {
+          this.rivalTraffic.triggerPromoNow();
+        }
+        break;
+      case 'poach_customer':
+        if (this.save.currentStage === 1) {
+          this.rivalTraffic.tryPoachCustomer(
+            {
+              avgPurity: 95,
+              streak: 4,
+              rvQueueLength: 0,
+              krazyQueueLength: this.rivalTraffic.getQueueLength(),
+              krazyPromoActive: false,
+              turfPercent: this.save.turfByStage[1] ?? 20,
+            },
+            true
+          );
+        }
+        break;
       case 'unlock_companions':
         this.save.companions = ['cartel_tortoise', 'junkyard_cat', 'coyote_pup', 'pixelilo', 'lilo_3d'];
         this.syncVisualUnlocks();
@@ -1292,23 +1555,37 @@ export class GameEngine {
       simDt = 0;
     }
 
-    // 1. Camera Choreography
-    if (this.phase === 'title' || this.phase === 'credits') {
-      const orbitAngle = this.elapsed * (this.phase === 'credits' ? 0.16 : 0.22) + 0.65;
-      const radius = 8.4;
-      this._camTargetPos.set(Math.cos(orbitAngle) * radius, 3.15 + Math.sin(this.elapsed * 0.4) * 0.25, Math.sin(orbitAngle) * radius);
-      this._camTargetLook.set(0.2, 1.55, -0.4);
+    // 1. Camera Choreography (Heroic 3/4 Title Vista vs Free-Roam RV Cabin)
+    if (this.phase === 'title') {
+      const sway = Math.sin(this.elapsed * 0.24);
+      this._camTargetPos.set(8.6 + sway * 0.75, 2.95 + Math.sin(this.elapsed * 0.36) * 0.12, 6.2 - sway * 0.55);
+      this._camTargetLook.set(1.7, 1.52, -1.2);
       const k = 1 - Math.exp(-3.2 * dt);
       this.camPos.lerp(this._camTargetPos, k);
       this.camLook.lerp(this._camTargetLook, k);
+      this.camera.position.copy(this.camPos);
+      this.camera.lookAt(this.camLook);
+      this.walterRig.group.visible = false;
+    } else if (this.phase === 'credits') {
+      const orbitAngle = this.elapsed * 0.16 + 0.65;
+      const radius = 8.8;
+      this._camTargetPos.set(
+        Math.cos(orbitAngle) * radius,
+        3.15 + Math.sin(this.elapsed * 0.4) * 0.25,
+        Math.sin(orbitAngle) * radius
+      );
+      this._camTargetLook.set(0.4, 1.55, -0.5);
+      const k = 1 - Math.exp(-3.2 * dt);
+      this.camPos.lerp(this._camTargetPos, k);
+      this.camLook.lerp(this._camTargetLook, k);
+      this.camera.position.copy(this.camPos);
+      this.camera.lookAt(this.camLook);
+      this.walterRig.group.visible = false;
     } else {
-      const k = 1 - Math.exp(-7.5 * dt);
-      this.camPos.lerp(this.fpCamPos, k);
-      this.camLook.lerp(this.fpCamLook, k);
+      const roam = this.freeRoam.update(dt, this.camera, simActive);
+      this.walterRig.setWalkMotion(roam.walkSpeedNorm, roam.bobPhase);
+      this.walterRig.group.visible = this.phase === 'playing' && !roam.cabPeekActive;
     }
-
-    this.camera.position.copy(this.camPos);
-    this.camera.lookAt(this.camLook);
 
     // Trauma-squared decaying camera shake (Tuco Counter Slam)
     if (this.trauma > 0) {
@@ -1403,8 +1680,35 @@ export class GameEngine {
     this.pipette.update(dt, this.elapsed);
     this.edibles.update(dt, this.elapsed);
     this.walterRig.update(dt, this.elapsed);
-    this.jesseRig.update(dt, this.elapsed);
+    const activeCustSnap = this.customerQueue.getActiveSnapshot();
+    const activeRecipe = activeCustSnap ? getRecipeById(activeCustSnap.recipeId) : null;
+    const milkKey: MilkId = this.selectedMilk !== 'none' ? this.selectedMilk : 'whole_milk';
+    const sweetBounds = BalanceEngine.getSweetSpotBounds(this.save.companions);
+    this.jesseController.update({
+      dt,
+      elapsed: this.elapsed,
+      simActive: simActive && simDt > 0,
+      autoPrepEnabled: this.save.settings.jesseAutoPrep,
+      tutorialActive: this.tutorial.isActive(),
+      activeCustomer: activeCustSnap,
+      customerRequiresMilk: Boolean(activeRecipe?.requiresMilk),
+      cup: this.cup,
+      boilerActive: this.boilerActive,
+      boilerTempC: this.boilerTempC,
+      sweetSpotMin: sweetBounds.min,
+      hasSelectedBeanStock: (this.save.inventory[this.selectedBean] ?? 0) > 0,
+      hasSelectedMilkStock: (this.save.inventory[milkKey] ?? 0) > 0,
+    });
     this.krazyRig.update(dt, this.elapsed);
+    const avgPurity = this.shiftCupsServed > 0 ? this.shiftPuritySum / this.shiftCupsServed : 65;
+    this.rivalTraffic.update(dt, this.elapsed, this.save.currentStage, simActive && simDt > 0, {
+      avgPurity,
+      streak: this.streak,
+      rvQueueLength: activeCustSnap ? 1 : 0,
+      krazyQueueLength: this.rivalTraffic.getQueueLength(),
+      krazyPromoActive: this.rivalTraffic.isPromoActive(),
+      turfPercent: this.save.turfByStage[this.save.currentStage] ?? 0,
+    });
     this.lowriderRig.update(dt, this.elapsed);
     this.companions3D.update(dt, this.elapsed);
     this.secretCats.update(dt, this.elapsed);
@@ -1492,7 +1796,29 @@ export class GameEngine {
       });
     }
 
-    this.callbacks.onProjections(bubbles);
+    // Stage 1 Krazy Cake Rival Competition Status Bubble (when promo or queue active)
+    if (this.save.currentStage === 1 && (this.rivalTraffic.isPromoActive() || this.rivalTraffic.getQueueLength() > 0)) {
+      this._projVec.copy(this.rivalTraffic.getBubbleAnchorWorld()).project(this.camera);
+      const visible = this._projVec.z >= -1 && this._projVec.z <= 1;
+      const x = (this._projVec.x * 0.5 + 0.5) * rect.width;
+      const y = (-this._projVec.y * 0.5 + 0.5) * rect.height;
+      const qLen = this.rivalTraffic.getQueueLength();
+      const promo = this.rivalTraffic.isPromoActive();
+      bubbles.push({
+        id: 'rival-krazy-bubble',
+        kind: 'rival',
+        x,
+        y,
+        visible,
+        title: 'Krazy Cake',
+        subtitle: promo ? '$1 Donut Flash Sale' : `${qLen} ${qLen === 1 ? 'shopper' : 'shoppers'} in line`,
+        accent: promo ? '#EF4444' : '#F59E0B',
+        badge: promo ? 'PROMO' : `QUEUE ${qLen}`,
+      });
+    }
+
+    const laidOut = resolveBubbleOverlaps(bubbles, rect.width, rect.height);
+    this.callbacks.onProjections(laidOut);
   }
 
   emitSnapshot(): void {
@@ -1551,6 +1877,14 @@ export class GameEngine {
       stats: { ...this.save.stats },
       settings: { ...this.save.settings },
       usedDevTools: this.save.usedDevTools,
+      jesseStatus: this.jesseController.getStatusLabel(),
+      jesseAutoPrep: this.save.settings.jesseAutoPrep,
+      cabPeekActive: this.freeRoam.isCabPeekActive(),
+      fanSpinning: this.rv.isFanSpinning(),
+      krazyQueueLength: this.rivalTraffic.getQueueLength(),
+      krazyPromoActive: this.rivalTraffic.isPromoActive(),
+      rivalSalesCount: this.rivalTraffic.getRivalSalesCount(),
+      customersPoached: this.rivalTraffic.getCustomersPoached(),
       fps: this.fpsMonitor.getFps(),
       rendererBackend: this.rendererBundle?.backendName ?? 'WebGL2',
     };
@@ -1564,6 +1898,7 @@ export class GameEngine {
     this.rendererBundle?.renderer.setAnimationLoop(null);
     document.removeEventListener('visibilitychange', this.visibilityHandler);
     this.resizeObserver?.disconnect();
+    this.freeRoam.detach();
     this.raycaster?.dispose();
     this.audio.dispose();
     this.worldComposer.dispose();
@@ -1576,6 +1911,7 @@ export class GameEngine {
     this.walterRig.dispose();
     this.jesseRig.dispose();
     this.krazyRig.dispose();
+    this.rivalTraffic.dispose();
     this.lowriderRig.dispose();
     this.companions3D.dispose();
     this.secretCats.dispose();

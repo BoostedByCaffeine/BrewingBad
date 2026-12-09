@@ -3,7 +3,15 @@ import assert from 'node:assert/strict';
 import { BalanceEngine } from './BalanceEngine';
 import { EventDirector } from '../core/EventDirector';
 import { createDefaultSave, SaveManager } from '../core/SaveManager';
-import type { ActiveCustomerSnapshot, CupDraft } from '../types';
+import { decideJesseAssistAction } from '../ai/jesseDecision';
+import {
+  calculateRivalSaleTurfDrain,
+  decideCustomerShopChoice,
+  evaluateShopAttraction,
+} from '../ai/rivalCompetition';
+import { clampRVPlayerPosition, computeYawPitchToTarget, RV_WALK_LIMITS } from '../core/rvWalkBounds';
+import { resolveBubbleOverlaps } from '../../ui/bubbleLayout';
+import type { ActiveCustomerSnapshot, CupDraft, ProjectedBubble } from '../types';
 
 test('BalanceEngine payout multiplier checkpoints match specification', () => {
   assert.equal(BalanceEngine.calculatePayoutMultiplier(50.0), 1.54);
@@ -165,3 +173,228 @@ test('SaveManager preserves forward-compatible v1->v4 keys', () => {
   assert.equal(migrated.hasHuell, false);
   assert.equal(migrated.hasEspressoTurret, false);
 });
+
+test('Jesse AI assists grind after grace period, respects Auto-Prep toggle, and never interrupts active Bunsen', () => {
+  const emptyCup: CupDraft = {
+    bean: null,
+    doubleShot: false,
+    water: null,
+    brewed: false,
+    brewTempC: 72,
+    burntSludge: false,
+    milk: 'none',
+    reagent: 'none',
+    reagentDrops: 0,
+    edible: null,
+  };
+
+  // Before grace period elapses -> does not jump to grinder prematurely
+  const tooEarly = decideJesseAssistAction({
+    autoPrepEnabled: true,
+    tutorialActive: false,
+    hasWaitingCustomer: true,
+    customerIsBoss: false,
+    customerRequiresMilk: true,
+    cup: emptyCup,
+    boilerActive: false,
+    boilerTempC: 72,
+    sweetSpotMin: 92,
+    hasSelectedBeanStock: true,
+    hasSelectedMilkStock: true,
+    idleSinceCustomerSec: 1.0,
+    idleSinceBrewedSec: 0,
+    boilWarningSent: false,
+    roamIndex: 0,
+  });
+  assert.notEqual(tooEarly.intent, 'assist_grind');
+
+  // After grace period -> walks to grinder to dose beans
+  const readyGrind = decideJesseAssistAction({
+    autoPrepEnabled: true,
+    tutorialActive: false,
+    hasWaitingCustomer: true,
+    customerIsBoss: true,
+    customerRequiresMilk: false,
+    cup: emptyCup,
+    boilerActive: false,
+    boilerTempC: 72,
+    sweetSpotMin: 92,
+    hasSelectedBeanStock: true,
+    hasSelectedMilkStock: true,
+    idleSinceCustomerSec: 2.6,
+    idleSinceBrewedSec: 0,
+    boilWarningSent: false,
+    roamIndex: 0,
+  });
+  assert.equal(readyGrind.intent, 'assist_grind');
+  assert.equal(readyGrind.targetStation, 'grinder');
+
+  // Auto-Prep OFF -> never auto-grinds, watches Tuco instead
+  const manualOnly = decideJesseAssistAction({
+    autoPrepEnabled: false,
+    tutorialActive: false,
+    hasWaitingCustomer: true,
+    customerIsBoss: true,
+    customerRequiresMilk: false,
+    cup: emptyCup,
+    boilerActive: false,
+    boilerTempC: 72,
+    sweetSpotMin: 92,
+    hasSelectedBeanStock: true,
+    hasSelectedMilkStock: true,
+    idleSinceCustomerSec: 5.0,
+    idleSinceBrewedSec: 0,
+    boilWarningSent: false,
+    roamIndex: 0,
+  });
+  assert.equal(manualOnly.intent, 'tuco_alert');
+  assert.equal(manualOnly.targetStation, 'window_lookout');
+
+  // Active Bunsen boil -> watches temp & emits sweet-spot warning without interfering
+  const activeBoil = decideJesseAssistAction({
+    autoPrepEnabled: true,
+    tutorialActive: false,
+    hasWaitingCustomer: true,
+    customerIsBoss: false,
+    customerRequiresMilk: true,
+    cup: { ...emptyCup, bean: 'bulk_roast' },
+    boilerActive: true,
+    boilerTempC: 93.4,
+    sweetSpotMin: 92,
+    hasSelectedBeanStock: true,
+    hasSelectedMilkStock: true,
+    idleSinceCustomerSec: 4.0,
+    idleSinceBrewedSec: 0,
+    boilWarningSent: false,
+    roamIndex: 0,
+  });
+  assert.equal(activeBoil.intent, 'watch_boil');
+  assert.equal(activeBoil.targetStation, 'bunsen');
+  assert.equal(activeBoil.shouldTriggerBoilWarning, true);
+
+  // Brewed cup wanting milk -> assists milk; brewed cup NOT wanting milk -> skips milk
+  const brewedCup: CupDraft = { ...emptyCup, bean: 'cartel_reserve', brewed: true, brewTempC: 94.0 };
+  const wantsMilk = decideJesseAssistAction({
+    autoPrepEnabled: true,
+    tutorialActive: false,
+    hasWaitingCustomer: true,
+    customerIsBoss: false,
+    customerRequiresMilk: true,
+    cup: brewedCup,
+    boilerActive: false,
+    boilerTempC: 94.0,
+    sweetSpotMin: 92,
+    hasSelectedBeanStock: true,
+    hasSelectedMilkStock: true,
+    idleSinceCustomerSec: 0,
+    idleSinceBrewedSec: 2.0,
+    boilWarningSent: false,
+    roamIndex: 0,
+  });
+  assert.equal(wantsMilk.intent, 'assist_milk');
+  assert.equal(wantsMilk.targetStation, 'steamer');
+
+  const noMilkWanted = decideJesseAssistAction({
+    autoPrepEnabled: true,
+    tutorialActive: false,
+    hasWaitingCustomer: true,
+    customerIsBoss: true,
+    customerRequiresMilk: false,
+    cup: brewedCup,
+    boilerActive: false,
+    boilerTempC: 94.0,
+    sweetSpotMin: 92,
+    hasSelectedBeanStock: true,
+    hasSelectedMilkStock: true,
+    idleSinceCustomerSec: 0,
+    idleSinceBrewedSec: 4.0,
+    boilWarningSent: false,
+    roamIndex: 0,
+  });
+  assert.equal(noMilkWanted.intent, 'tuco_alert');
+});
+
+test('Rival competition responds dynamically to Purity, streak, and Krazy Cake $1 promo', () => {
+  const lowPurityPromo = evaluateShopAttraction({
+    avgPurity: 52,
+    streak: 0,
+    rvQueueLength: 2,
+    krazyQueueLength: 0,
+    krazyPromoActive: true,
+    turfPercent: 10,
+  });
+  const highPurityStreak = evaluateShopAttraction({
+    avgPurity: 96,
+    streak: 4,
+    rvQueueLength: 0,
+    krazyQueueLength: 2,
+    krazyPromoActive: false,
+    turfPercent: 60,
+  });
+
+  assert.ok(highPurityStreak.playerShare > lowPurityPromo.playerShare + 0.3);
+  assert.ok(highPurityStreak.poachChance >= 0.7);
+  assert.equal(decideCustomerShopChoice({
+    avgPurity: 96,
+    streak: 4,
+    rvQueueLength: 0,
+    krazyQueueLength: 2,
+    krazyPromoActive: false,
+    turfPercent: 60,
+  }, 0.2), 'rv');
+  assert.equal(calculateRivalSaleTurfDrain(0, true), 0);
+  assert.equal(calculateRivalSaleTurfDrain(100, true), 0);
+  assert.equal(calculateRivalSaleTurfDrain(12, true), 0.9);
+  assert.equal(calculateRivalSaleTurfDrain(12, false), 0.5);
+});
+
+test('RV free-roam walk bounds clamp player inside cabin and clear of right serving counter', () => {
+  const outerWall = clampRVPlayerPosition(-5.0, -4.0);
+  assert.equal(outerWall.x, RV_WALK_LIMITS.minX);
+  assert.equal(outerWall.z, RV_WALK_LIMITS.minZ);
+
+  // Inside right-counter L-cutout (x=0.75, z=-0.1) should resolve outside rightCounterMaxX or rightCounterMaxZ
+  const counterClip = clampRVPlayerPosition(0.75, -0.1);
+  const stillInsideCutout =
+    counterClip.x > RV_WALK_LIMITS.rightCounterMaxX && counterClip.z < RV_WALK_LIMITS.rightCounterMaxZ;
+  assert.equal(stillInsideCutout, false);
+
+  // Looking straight toward -Z yields yaw near 0
+  const forwardLook = computeYawPitchToTarget(0, 1.72, 0, 0, 1.72, -3);
+  assert.ok(Math.abs(forwardLook.yaw) < 1e-4);
+  assert.ok(Math.abs(forwardLook.pitch) < 1e-4);
+});
+
+test('Smart 2D bubble layout separates colliding customer, runner, rival, and sprout cards cleanly', () => {
+  const colliding: ProjectedBubble[] = [
+    { id: 'c', kind: 'customer', x: 960, y: 310, visible: true, title: 'Dusty Ray', subtitle: 'Chili-P Drip' },
+    { id: 'r', kind: 'runner', x: 970, y: 315, visible: true, title: 'Skinny Latte', subtitle: 'Thermos 0/3' },
+    { id: 'k', kind: 'rival', x: 965, y: 312, visible: true, title: 'Krazy Cake', subtitle: '$1 Promo' },
+    { id: 's', kind: 'sprout', x: 968, y: 318, visible: true, title: 'Desert Sprout', subtitle: 'Click flower' },
+  ];
+
+  const resolved = resolveBubbleOverlaps(colliding, 1440, 900);
+  const sizes: Record<ProjectedBubble['kind'], { w: number; h: number }> = {
+    customer: { w: 236, h: 108 },
+    runner: { w: 224, h: 78 },
+    rival: { w: 210, h: 72 },
+    sprout: { w: 176, h: 66 },
+    empty: { w: 160, h: 56 },
+  };
+
+  for (let i = 0; i < resolved.length; i++) {
+    const a = resolved[i];
+    const sa = sizes[a.kind];
+    assert.ok(a.x - sa.w / 2 >= 20 && a.x + sa.w / 2 <= 1420);
+    assert.ok(a.y - sa.h >= 100 && a.y <= 730);
+    for (let j = i + 1; j < resolved.length; j++) {
+      const b = resolved[j];
+      const sb = sizes[b.kind];
+      const overlapX = Math.min(a.x + sa.w / 2, b.x + sb.w / 2) - Math.max(a.x - sa.w / 2, b.x - sb.w / 2);
+      const overlapY = Math.min(a.y, b.y) - Math.max(a.y - sa.h, b.y - sb.h);
+      assert.equal(overlapX > 0 && overlapY > 0, false, `Bubbles ${a.id} and ${b.id} still overlap`);
+    }
+  }
+});
+
+

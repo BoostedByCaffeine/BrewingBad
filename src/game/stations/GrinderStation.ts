@@ -1,6 +1,7 @@
 import * as THREE from 'three/webgpu';
 import type { BeanId } from '../types';
 import { disposeObject3D } from '../core/disposeUtils';
+import { createBrushedSteelPBRMaterial } from '../core/ProceduralPBRFactory';
 
 export class GrinderStation {
   public readonly group = new THREE.Group();
@@ -8,59 +9,106 @@ export class GrinderStation {
   private glowRing: THREE.Mesh;
   private grindSpinTime = 0;
   private burrDisk: THREE.Mesh;
+  private readonly baseX = -0.68;
 
   constructor() {
-    this.group.position.set(-0.78, 1.185, -1.28);
+    this.group.position.set(this.baseX, 1.185, -1.32);
 
-    const steelMat = new THREE.MeshStandardMaterial({
-      color: 0xa4adb5,
-      roughness: 0.28,
-      metalness: 0.82,
-    });
-    const darkMat = new THREE.MeshStandardMaterial({
-      color: 0x202428,
-      roughness: 0.55,
-      metalness: 0.4,
-    });
+    const steelMat = createBrushedSteelPBRMaterial({ color: 0xc2cbd2, roughness: 0.26, metalness: 0.85 });
+    const brassMat = new THREE.MeshStandardMaterial({ color: 0xc99c4a, roughness: 0.3, metalness: 0.86 });
+    const darkMat = new THREE.MeshStandardMaterial({ color: 0x1c2024, roughness: 0.5, metalness: 0.48 });
     const glassMat = new THREE.MeshPhysicalMaterial({
-      color: 0xeaf4f8,
-      roughness: 0.12,
+      color: 0xeef8fc,
+      roughness: 0.1,
       metalness: 0.05,
       transparent: true,
-      opacity: 0.44,
+      opacity: 0.42,
     });
 
-    // Base plinth + stainless body
-    const base = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.04, 0.26), darkMat);
-    base.position.y = 0.02;
-    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.088, 0.1, 0.28, 18), steelMat);
-    body.position.y = 0.17;
+    // Cast-iron plinth + 4 rubber anti-vibration feet + drip catch tray
+    const base = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.036, 0.28), darkMat);
+    base.position.y = 0.022;
+    const trayGrate = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.01, 0.09), steelMat);
+    trayGrate.position.set(0, 0.043, 0.085);
+    this.group.add(base, trayGrate);
+
+    for (const fx of [-0.1, 0.1]) {
+      for (const fz of [-0.11, 0.11]) {
+        const foot = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.016, 0.012, 8), darkMat);
+        foot.position.set(fx, 0.006, fz);
+        this.group.add(foot);
+      }
+    }
+
+    // Tapered commercial burr grinder tower + knurled brass micrometric grind collar
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.088, 0.104, 0.27, 22), steelMat);
+    body.position.y = 0.172;
     body.castShadow = true;
+    const brassCollar = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.095, 0.028, 24), brassMat);
+    brassCollar.position.y = 0.312;
+    const collarDial = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.024, 0.022), darkMat);
+    collarDial.position.set(0.092, 0.312, 0.035);
 
-    // Chute & portafilter fork
-    const chute = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.07, 0.09), darkMat);
-    chute.position.set(0, 0.19, 0.095);
+    // Front switch plate + glowing emerald power indicator LED
+    const switchPlate = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.05, 0.016), darkMat);
+    switchPlate.position.set(0, 0.11, 0.098);
+    const powerLed = new THREE.Mesh(
+      new THREE.SphereGeometry(0.007, 8, 8),
+      new THREE.MeshStandardMaterial({ color: 0x10b981, emissive: 0x10b981, emissiveIntensity: 2.0 })
+    );
+    powerLed.position.set(-0.02, 0.112, 0.107);
+    const toggleBtn = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.026, 0.014), brassMat);
+    toggleBtn.position.set(0.016, 0.112, 0.108);
 
-    // Clear bean hopper + swappable roasted bean mass
-    const hopper = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.055, 0.2, 16), glassMat);
-    hopper.position.y = 0.4;
-    const lid = new THREE.Mesh(new THREE.CylinderGeometry(0.118, 0.118, 0.02, 16), darkMat);
-    lid.position.y = 0.51;
+    // Grounds chute + portafilter fork cradle
+    const chute = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.075, 0.088), darkMat);
+    chute.position.set(0, 0.22, 0.098);
+    chute.rotation.x = 0.18;
+    const fork = new THREE.Mesh(new THREE.TorusGeometry(0.038, 0.006, 6, 14, Math.PI), steelMat);
+    fork.rotation.x = Math.PI / 2;
+    fork.rotation.z = Math.PI;
+    fork.position.set(0, 0.145, 0.125);
+
+    // Clear conical bean hopper + rubber gasket + lid with top knob
+    const hopperPts = [
+      new THREE.Vector2(0.048, 0.0),
+      new THREE.Vector2(0.056, 0.035),
+      new THREE.Vector2(0.118, 0.175),
+      new THREE.Vector2(0.118, 0.22),
+    ];
+    const hopper = new THREE.Mesh(new THREE.LatheGeometry(hopperPts, 22), glassMat);
+    hopper.position.y = 0.324;
+    const lid = new THREE.Mesh(new THREE.CylinderGeometry(0.121, 0.121, 0.018, 22), darkMat);
+    lid.position.y = 0.55;
+    const lidKnob = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.022, 0.022, 12), brassMat);
+    lidKnob.position.y = 0.568;
 
     this.hopperBeansMat = new THREE.MeshStandardMaterial({
       color: 0x4b2c1a,
-      roughness: 0.78,
-      metalness: 0.05,
+      roughness: 0.72,
+      metalness: 0.06,
     });
-    const beanMass = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.048, 0.13, 14), this.hopperBeansMat);
-    beanMass.position.y = 0.37;
+    const beanMass = new THREE.Mesh(new THREE.CylinderGeometry(0.098, 0.046, 0.13, 16), this.hopperBeansMat);
+    beanMass.position.y = 0.415;
 
-    this.burrDisk = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.015, 8), steelMat);
-    this.burrDisk.position.y = 0.31;
+    // Individual sculpted coffee beans crowning the top of the hopper mass
+    const singleBeanGeo = new THREE.SphereGeometry(0.014, 8, 6);
+    singleBeanGeo.scale(1.3, 0.72, 0.85);
+    for (let b = 0; b < 14; b++) {
+      const ang = (b / 14) * Math.PI * 2;
+      const rad = 0.024 + (b % 3) * 0.025;
+      const bean = new THREE.Mesh(singleBeanGeo, this.hopperBeansMat);
+      bean.position.set(Math.cos(ang) * rad, 0.482 + (b % 2) * 0.008, Math.sin(ang) * rad);
+      bean.rotation.set(0.2 * b, ang, 0.3);
+      this.group.add(bean);
+    }
+
+    this.burrDisk = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.052, 0.016, 10), steelMat);
+    this.burrDisk.position.y = 0.34;
 
     // Tutorial / hover glow ring
     this.glowRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.14, 0.185, 24),
+      new THREE.RingGeometry(0.145, 0.19, 24),
       new THREE.MeshStandardMaterial({
         color: 0xf59e0b,
         emissive: 0xf59e0b,
@@ -73,12 +121,28 @@ export class GrinderStation {
     this.glowRing.visible = false;
 
     const hitBox = new THREE.Mesh(
-      new THREE.BoxGeometry(0.36, 0.58, 0.36),
+      new THREE.BoxGeometry(0.36, 0.62, 0.38),
       new THREE.MeshBasicMaterial({ visible: false })
     );
-    hitBox.position.y = 0.28;
+    hitBox.position.y = 0.3;
 
-    this.group.add(base, body, chute, hopper, lid, beanMass, this.burrDisk, this.glowRing, hitBox);
+    this.group.add(
+      body,
+      brassCollar,
+      collarDial,
+      switchPlate,
+      powerLed,
+      toggleBtn,
+      chute,
+      fork,
+      hopper,
+      lid,
+      lidKnob,
+      beanMass,
+      this.burrDisk,
+      this.glowRing,
+      hitBox
+    );
   }
 
   setBeanTier(bean: BeanId): void {
@@ -98,10 +162,10 @@ export class GrinderStation {
   update(dt: number, elapsed: number): void {
     if (this.grindSpinTime > 0) {
       this.grindSpinTime = Math.max(0, this.grindSpinTime - dt);
-      this.burrDisk.rotation.y += dt * 26;
-      this.group.position.x = -0.78 + Math.sin(elapsed * 70) * 0.004;
+      this.burrDisk.rotation.y += dt * 28;
+      this.group.position.x = this.baseX + Math.sin(elapsed * 72) * 0.004;
     } else {
-      this.group.position.x = -0.78;
+      this.group.position.x = this.baseX;
     }
 
     if (this.glowRing.visible) {
