@@ -13,29 +13,38 @@ export interface HudExclusionRect {
 }
 
 const BUBBLE_SIZES: Record<ProjectedBubble['kind'], BubbleSize> = {
-  customer: { w: 236, h: 108 },
-  runner: { w: 224, h: 78 },
-  rival: { w: 210, h: 72 },
-  sprout: { w: 176, h: 66 },
-  empty: { w: 160, h: 56 },
+  twins: { w: 176, h: 66 },
+  customer: { w: 196, h: 86 },
+  runner: { w: 186, h: 64 },
+  rival: { w: 180, h: 60 },
+  sprout: { w: 152, h: 52 },
+  empty: { w: 144, h: 48 },
 };
 
 const KIND_PRIORITY: Record<ProjectedBubble['kind'], number> = {
-  customer: 0,
-  runner: 1,
-  rival: 2,
-  sprout: 3,
-  empty: 4,
+  twins: 0,
+  customer: 1,
+  runner: 2,
+  rival: 3,
+  sprout: 4,
+  empty: 5,
 };
 
 /**
- * Returns protected top-left (Cash/Turf card) and top-right (Utility Dock + Stereo) HUD rects
- * so projected 3D head bubbles never cover critical HUD telemetry.
+ * Returns protected top-left (compact Cash/Turf card), top-center (Threat Strip),
+ * and top-right (Utility Dock + DEA Heat) HUD rects so projected world badges never overlap HUD.
  */
 export function getHudExclusionRects(viewportWidth: number): HudExclusionRect[] {
+  const centerHalf = Math.min(220, Math.round(viewportWidth * 0.18));
   return [
-    { left: 0, top: 0, right: 356, bottom: 204 },
-    { left: Math.max(420, viewportWidth - 520), top: 0, right: viewportWidth, bottom: 132 },
+    { left: 0, top: 0, right: 292, bottom: 164 },
+    {
+      left: Math.max(296, Math.round(viewportWidth * 0.5) - centerHalf),
+      top: 0,
+      right: Math.min(viewportWidth - 480, Math.round(viewportWidth * 0.5) + centerHalf),
+      bottom: 84,
+    },
+    { left: Math.max(420, viewportWidth - 490), top: 0, right: viewportWidth, bottom: 118 },
   ];
 }
 
@@ -49,14 +58,14 @@ export function resolveBubbleOverlaps(
   viewportWidth: number,
   viewportHeight: number
 ): ProjectedBubble[] {
-  const safeMarginX = 20;
-  const safeTop = 100;
-  const safeBottom = Math.max(220, viewportHeight - 170);
-  const pad = 10;
+  const safeMarginX = 16;
+  const safeTop = 88;
+  const safeBottom = Math.max(220, viewportHeight - 134);
+  const pad = 8;
   const exclusions = getHudExclusionRects(viewportWidth);
 
   const items = bubbles.map((b) => {
-    const size = BUBBLE_SIZES[b.kind] ?? { w: 210, h: 80 };
+    const size = BUBBLE_SIZES[b.kind] ?? { w: 180, h: 66 };
     const halfW = size.w * 0.5;
     return {
       bubble: { ...b },

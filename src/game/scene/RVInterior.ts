@@ -106,21 +106,7 @@ export class RVInterior {
     floor.receiveShadow = true;
     this.group.add(floor);
 
-    // Subtle Floorboard Cash Stash Hatch seam & brass pull ring in the floor
-    const hatchRim = new THREE.Mesh(
-      new THREE.BoxGeometry(0.54, 0.008, 0.42),
-      new THREE.MeshStandardMaterial({ color: 0x3b352d, roughness: 0.85 })
-    );
-    hatchRim.position.set(-0.35, 0.512, -0.32);
-    const hatchPanel = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.01, 0.38), linoMat);
-    hatchPanel.position.set(-0.35, 0.513, -0.32);
-    const hatchRing = new THREE.Mesh(
-      new THREE.TorusGeometry(0.02, 0.004, 6, 12),
-      new THREE.MeshStandardMaterial({ color: 0xc8a24b, roughness: 0.35, metalness: 0.85 })
-    );
-    hatchRing.rotation.x = Math.PI / 2;
-    hatchRing.position.set(-0.35, 0.52, -0.18);
-    this.group.add(hatchRim, hatchPanel, hatchRing);
+    // Floorboard contraband hatch is mounted interactively via FloorboardStash.ts beneath the Pipette Rack.
 
     // 4 Detailed Wheels (treaded tire + steel rim + chrome hubcap + 5 lug nuts + mudguard arch)
     const tireGeo = new THREE.CylinderGeometry(0.43, 0.43, 0.28, 22);
@@ -680,24 +666,28 @@ export class RVInterior {
     rightTop.receiveShadow = true;
     this.group.add(rightCabinet, rightTop);
 
-    // Tactile Bench Micro-Props: Stacked paper cups, espresso tamper, barista towel & left-wall chemistry corkboard
+    // Tactile Bench Micro-Props (trimmed on MEDIUM/LOW via lodTier)
     const cupStackMat = new THREE.MeshStandardMaterial({ color: 0xf2efe8, roughness: 0.55 });
     const sleeveMat = new THREE.MeshStandardMaterial({ color: 0x0b5d34, roughness: 0.78 });
     for (let c = 0; c < 4; c++) {
       const stackedCup = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.036, 0.09, 14), cupStackMat);
       stackedCup.position.set(0.96, 1.23 + c * 0.022, 0.18);
+      if (c >= 2) stackedCup.userData.lodTier = 'high';
       this.group.add(stackedCup);
     }
     const tamperBase = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.014, 14), chromeMat);
     tamperBase.position.set(-0.45, 1.195, -1.06);
+    tamperBase.userData.lodTier = 'medium';
     const tamperHandle = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.012, 0.068, 12), darkWoodMat);
     tamperHandle.position.set(-0.45, 1.235, -1.06);
+    tamperHandle.userData.lodTier = 'medium';
     const towel = new THREE.Mesh(
       new THREE.BoxGeometry(0.18, 0.012, 0.13),
       new THREE.MeshStandardMaterial({ color: 0x263238, roughness: 0.92 })
     );
     towel.position.set(0.08, 1.193, -1.04);
     towel.rotation.y = 0.22;
+    towel.userData.lodTier = 'high';
     this.group.add(tamperBase, tamperHandle, towel);
 
     // Left-Wall Corkboard with [Br] [Ba] Formula Card
@@ -946,7 +936,7 @@ export class RVInterior {
     brewed: boolean;
     burnt: boolean;
     hasMilk: boolean;
-    reagent: 'none' | 'chili_p' | 'blue_syrup';
+    reagent: 'none' | 'chili_p' | 'blue_syrup' | 'ricin_amon';
   }): void {
     this.cupOnCounter.visible = state.hasBean;
     this.cupLiquidMesh.visible = state.brewed;
@@ -960,6 +950,10 @@ export class RVInterior {
       this.cupLiquidMat.color.setHex(0x00e5ff);
       this.cupLiquidMat.emissive.setHex(0x00e5ff);
       this.cupLiquidMat.emissiveIntensity = 2.4;
+    } else if (state.reagent === 'ricin_amon') {
+      this.cupLiquidMat.color.setHex(0xd97706);
+      this.cupLiquidMat.emissive.setHex(0xb45309);
+      this.cupLiquidMat.emissiveIntensity = 1.1;
     } else if (state.reagent === 'chili_p') {
       this.cupLiquidMat.color.setHex(0x8c2711);
       this.cupLiquidMat.emissive.setHex(0x551205);

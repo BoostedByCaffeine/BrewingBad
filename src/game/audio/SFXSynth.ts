@@ -131,4 +131,63 @@ export class SFXSynth {
       this.tone(f, f, 0.35, 'triangle', 0.22, idx * 0.11);
     });
   }
+
+  // === PART 2: CARTEL RETALIATION SFX ===
+
+  /** Tio Salaman-cafe's iconic brass counter bell (3 rapid metallic FM-like strikes) */
+  playTioBellRush(): void {
+    [0, 0.14, 0.28].forEach((d) => {
+      this.tone(880, 880, 0.24, 'sine', 0.28, d);
+      this.tone(2420, 2390, 0.16, 'triangle', 0.16, d);
+    });
+  }
+
+  /** Muted DEA SUV siren whoop + heavy car door thud */
+  playDeaSiren(): void {
+    this.tone(480, 740, 0.28, 'sawtooth', 0.14, 0);
+    this.tone(480, 740, 0.28, 'sawtooth', 0.14, 0.34);
+    this.tone(110, 42, 0.22, 'triangle', 0.3, 0.68);
+  }
+
+  /** Hinged linoleum floorboard hatch creak + solid wooden thud */
+  playFloorboardHatch(stashed = true): void {
+    this.tone(stashed ? 260 : 380, stashed ? 410 : 240, 0.12, 'sawtooth', 0.1, 0);
+    this.tone(115, 58, 0.14, 'triangle', 0.26, 0.12);
+    this.noiseBurst(0.08, 360, 0.16);
+  }
+
+  /** Salamancafe Twins "1 MINUTE" muted flip-phone buzz */
+  playBurnerPhoneBuzz(): void {
+    this.tone(140, 140, 0.18, 'square', 0.16, 0);
+    this.tone(140, 140, 0.18, 'square', 0.16, 0.26);
+  }
+
+  /** Silver Tamper-Axe metallic slam onto serving ledge */
+  playTamperAxeSlam(): void {
+    this.tone(140, 32, 0.42, 'sawtooth', 0.44, 0);
+    this.tone(1680, 620, 0.28, 'triangle', 0.22, 0.02);
+    this.noiseBurst(0.3, 900, 0.34);
+  }
+
+  /** Jane Margo-latte's matte-black motorcycle idle rev */
+  playJaneMotoRev(): void {
+    this.tone(72, 138, 0.35, 'sawtooth', 0.18, 0);
+    this.tone(138, 86, 0.28, 'sawtooth', 0.14, 0.36);
+  }
+
+  /** Feature-detected haptic feedback (honors settings.hapticsEnabled) */
+  triggerHaptic(pattern: number | number[], enabled: boolean): void {
+    triggerHaptic(pattern, enabled);
+  }
+}
+
+export function triggerHaptic(pattern: number | number[], enabled: boolean): void {
+  if (!enabled) return;
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate(pattern);
+    }
+  } catch {
+    // Ignore unsupported environments
+  }
 }

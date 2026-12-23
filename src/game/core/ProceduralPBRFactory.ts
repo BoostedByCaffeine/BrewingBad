@@ -9,6 +9,7 @@ export interface ProceduralDetailBudget {
   headSegmentsW: number;
   headSegmentsH: number;
   limbSegments: number;
+  microPropDensity: number;
 }
 
 let activePreset: GraphicsPreset = 'HIGH';
@@ -18,6 +19,18 @@ export function setProceduralDetailPreset(preset: GraphicsPreset): void {
 }
 
 export function getProceduralDetailBudget(): ProceduralDetailBudget {
+  if (activePreset === 'LOW') {
+    return {
+      preset: 'LOW',
+      texSize: 128,
+      useNormalMaps: false,
+      anisotropy: 1,
+      headSegmentsW: 20,
+      headSegmentsH: 14,
+      limbSegments: 8,
+      microPropDensity: 0.35,
+    };
+  }
   if (activePreset === 'ULTRA') {
     return {
       preset: 'ULTRA',
@@ -27,6 +40,7 @@ export function getProceduralDetailBudget(): ProceduralDetailBudget {
       headSegmentsW: 56,
       headSegmentsH: 42,
       limbSegments: 16,
+      microPropDensity: 1.0,
     };
   }
   if (activePreset === 'MEDIUM') {
@@ -35,9 +49,10 @@ export function getProceduralDetailBudget(): ProceduralDetailBudget {
       texSize: 256,
       useNormalMaps: true,
       anisotropy: 4,
-      headSegmentsW: 32,
-      headSegmentsH: 24,
-      limbSegments: 12,
+      headSegmentsW: 28,
+      headSegmentsH: 20,
+      limbSegments: 10,
+      microPropDensity: 0.65,
     };
   }
   return {
@@ -48,7 +63,37 @@ export function getProceduralDetailBudget(): ProceduralDetailBudget {
     headSegmentsW: 48,
     headSegmentsH: 36,
     limbSegments: 14,
+    microPropDensity: 1.0,
   };
+}
+
+interface CachedTexPair {
+  map: THREE.CanvasTexture;
+  normalMap: THREE.CanvasTexture | null;
+}
+
+// Unified shared texture cache across all procedural PBR surfaces to eliminate redundant Canvas/Sobel work
+const sharedPbrTexCache = new Map<string, CachedTexPair>();
+
+function markSharedTex(tex: THREE.CanvasTexture | null): THREE.CanvasTexture | null {
+  if (tex) {
+    tex.userData = { ...(tex.userData ?? {}), sharedCachedTexture: true };
+  }
+  return tex;
+}
+
+function getOrBuildCachedPair(key: string, builder: () => CachedTexPair): CachedTexPair {
+  const existing = sharedPbrTexCache.get(key);
+  if (existing) return existing;
+  const built = builder();
+  markSharedTex(built.map);
+  markSharedTex(built.normalMap);
+  sharedPbrTexCache.set(key, built);
+  return built;
+}
+
+export function getSharedPbrCacheSize(): number {
+  return sharedPbrTexCache.size;
 }
 
 function seededRand(seedInit: number): () => number {
@@ -71,9 +116,6 @@ function rgbStr(r: number, g: number, b: number, a = 1): string {
   return a < 1 ? `rgba(${cr},${cg},${cb},${a})` : `rgb(${cr},${cg},${cb})`;
 }
 
-/**
- * Generates a real tangent-space normal map from a grayscale height canvas using a 3x3 Sobel filter.
- */
 export function heightCanvasToNormalTexture(
   heightCanvas: HTMLCanvasElement,
   strength = 2.2,
@@ -155,20 +197,14 @@ export interface FabricMaterialOptions {
   seed?: number;
 }
 
-const fabricTexCache = new Map<
-  string,
-  { map: THREE.CanvasTexture; normalMap: THREE.CanvasTexture | null }
->();
-
 export function createFabricPBRMaterial(opts: FabricMaterialOptions): THREE.MeshPhysicalMaterial {
   const budget = getProceduralDetailBudget();
-  const size = Math.min(budget.texSize, 256); // Tight tiled pattern looks crisp at 256x256 with repeat
+  const size = Math.min(budget.texSize, 256);
   const rx = opts.repeatX ?? 3;
   const ry = opts.repeatY ?? 3;
-  const key = `${opts.pattern}_${opts.color}_${opts.accentColor ?? 0}_${size}_${rx}_${ry}_${budget.useNormalMaps}`;
+  const key = `fabric_${opts.pattern}_${opts.color}_${opts.accentColor ?? 0}_${size}_${rx}_${ry}_${budget.useNormalMaps}`;
 
-  let pair = fabricTexCache.get(key);
-  if (!pair) {
+  const pair = getOrBuildCachedPair(key, () => {
     const colorCanvas = document.createElement('canvas');
     colorCanvas.width = size;
     colorCanvas.height = size;
@@ -189,7 +225,6 @@ export function createFabricPBRMaterial(opts: FabricMaterialOptions): THREE.Mesh
     hCtx.fillRect(0, 0, size, size);
 
     if (opts.pattern === 'denim') {
-      // Diagonal indigo/charcoal twill weave + slub threads
       ctx.lineWidth = 1.5;
       hCtx.lineWidth = 1.5;
       for (let i = -size; i < size * 2; i += 4) {
@@ -210,7 +245,6 @@ export function createFabricPBRMaterial(opts: FabricMaterialOptions): THREE.Mesh
         ctx.fillRect(0, y, size, 1.5);
       }
     } else if (opts.pattern === 'ribbed') {
-      // Ribbed knitwear (beanies, hoodie cuffs)
       const step = Math.max(4, Math.floor(size / 28));
       for (let x = 0; x < size; x += step) {
         ctx.fillStyle = rgbStr(r + 18, g + 18, b + 20, 0.34);
@@ -228,7 +262,6 @@ export function createFabricPBRMaterial(opts: FabricMaterialOptions): THREE.Mesh
         hCtx.fillRect(0, y, size, 1);
       }
     } else if (opts.pattern === 'flannel') {
-      // Plaid flannel checks
       const band = size / 4;
       ctx.fillStyle = rgbStr(ar, ag, ab, 0.55);
       ctx.fillRect(0, band * 0.5, size, band * 0.7);
@@ -245,7 +278,6 @@ export function createFabricPBRMaterial(opts: FabricMaterialOptions): THREE.Mesh
         hCtx.fillRect(0, i, size, 2);
       }
     } else if (opts.pattern === 'baroque_silk') {
-      // Tuco's ornate gold-on-orange chain-link silk pattern
       const cell = size / 4;
       ctx.strokeStyle = rgbStr(ar, ag, ab, 0.85);
       ctx.lineWidth = 3.2;
@@ -268,13 +300,11 @@ export function createFabricPBRMaterial(opts: FabricMaterialOptions): THREE.Mesh
           hCtx.stroke();
         }
       }
-      // Subtle silk sheen stripes
       for (let x = 0; x < size; x += 8) {
         ctx.fillStyle = 'rgba(255,240,180,0.08)';
         ctx.fillRect(x, 0, 3, size);
       }
     } else if (opts.pattern === 'jersey_mesh') {
-      // Athletic perforated mesh (Krazy-Bake)
       const step = 8;
       for (let y = 0; y < size; y += step) {
         for (let x = 0; x < size; x += step) {
@@ -290,8 +320,7 @@ export function createFabricPBRMaterial(opts: FabricMaterialOptions): THREE.Mesh
         }
       }
     } else if (opts.pattern === 'leather') {
-      // Pebbled leather grain
-      for (let i = 0; i < size * 7; i++) {
+      for (let i = 0; i < size * 5; i++) {
         const x = rand() * size;
         const y = rand() * size;
         const rad = 1.4 + rand() * 2.4;
@@ -305,12 +334,11 @@ export function createFabricPBRMaterial(opts: FabricMaterialOptions): THREE.Mesh
         hCtx.fill();
       }
     } else if (opts.pattern === 'tyvek') {
-      // Crinkled Tyvek hazmat suit fiber creases
-      for (let i = 0; i < 42; i++) {
+      for (let i = 0; i < 36; i++) {
         const x1 = rand() * size;
         const y1 = rand() * size;
         const ang = rand() * Math.PI * 2;
-        const len = 18 + rand() * 44;
+        const len = 16 + rand() * 40;
         ctx.strokeStyle = rand() > 0.5 ? rgbStr(r + 22, g + 20, b + 12, 0.24) : rgbStr(r - 24, g - 20, b - 10, 0.22);
         ctx.lineWidth = 1.6;
         ctx.beginPath();
@@ -326,7 +354,6 @@ export function createFabricPBRMaterial(opts: FabricMaterialOptions): THREE.Mesh
         hCtx.stroke();
       }
     } else {
-      // Cotton / fleece / canvas micro-weave + organic slubs
       const step = opts.pattern === 'canvas' ? 5 : 4;
       for (let y = 0; y < size; y += step) {
         ctx.fillStyle = rgbStr(r + 10, g + 10, b + 10, 0.14);
@@ -340,7 +367,7 @@ export function createFabricPBRMaterial(opts: FabricMaterialOptions): THREE.Mesh
         hCtx.fillStyle = 'rgba(85,85,85,0.26)';
         hCtx.fillRect(x, 0, 1.5, size);
       }
-      for (let i = 0; i < size * 4; i++) {
+      for (let i = 0; i < size * 3; i++) {
         const px = rand() * size;
         const py = rand() * size;
         ctx.fillStyle = rand() > 0.5 ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.07)';
@@ -362,14 +389,13 @@ export function createFabricPBRMaterial(opts: FabricMaterialOptions): THREE.Mesh
       ? heightCanvasToNormalTexture(heightCanvas, normalStrength, rx, ry)
       : null;
 
-    pair = { map, normalMap };
-    fabricTexCache.set(key, pair);
-  }
+    return { map, normalMap };
+  });
 
   const isGlossy = opts.pattern === 'leather' || opts.pattern === 'baroque_silk' || opts.pattern === 'tyvek';
   return new THREE.MeshPhysicalMaterial({
     map: pair.map,
-    normalMap: pair.normalMap ?? undefined,
+    ...(pair.normalMap ? { normalMap: pair.normalMap } : {}),
     normalScale: new THREE.Vector2(0.55, 0.55),
     color: 0xffffff,
     roughness: opts.roughness ?? (isGlossy ? 0.52 : 0.86),
@@ -396,85 +422,84 @@ export function createWoodPBRMaterial(opts: {
   const rx = opts.repeatX ?? 2;
   const ry = opts.repeatY ?? 2;
   const planks = opts.plankCount ?? 6;
-  const rand = seededRand(opts.baseHex.charCodeAt(1) * 97 + planks * 13);
+  const key = `wood_${opts.baseHex}_${opts.grainHex}_${planks}_${rx}_${ry}_${Boolean(opts.weathered)}_${size}_${budget.useNormalMaps}`;
 
-  const c = document.createElement('canvas');
-  c.width = size;
-  c.height = size;
-  const ctx = c.getContext('2d')!;
+  const pair = getOrBuildCachedPair(key, () => {
+    const rand = seededRand(opts.baseHex.charCodeAt(1) * 97 + planks * 13);
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext('2d')!;
+    const h = document.createElement('canvas');
+    h.width = size;
+    h.height = size;
+    const hCtx = h.getContext('2d')!;
 
-  const h = document.createElement('canvas');
-  h.width = size;
-  h.height = size;
-  const hCtx = h.getContext('2d')!;
+    ctx.fillStyle = opts.baseHex;
+    ctx.fillRect(0, 0, size, size);
+    hCtx.fillStyle = '#888888';
+    hCtx.fillRect(0, 0, size, size);
 
-  ctx.fillStyle = opts.baseHex;
-  ctx.fillRect(0, 0, size, size);
-  hCtx.fillStyle = '#888888';
-  hCtx.fillRect(0, 0, size, size);
+    const plankH = size / planks;
+    for (let p = 0; p < planks; p++) {
+      const py = p * plankH;
+      ctx.fillStyle = rand() > 0.5 ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.07)';
+      ctx.fillRect(0, py, size, plankH);
 
-  const plankH = size / planks;
-  for (let p = 0; p < planks; p++) {
-    const py = p * plankH;
-    // Slight per-plank tone variation
-    ctx.fillStyle = rand() > 0.5 ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.07)';
-    ctx.fillRect(0, py, size, plankH);
-
-    // Fine wood grain fibers
-    for (let i = 0; i < 36; i++) {
-      const gy = py + rand() * plankH;
-      ctx.strokeStyle = opts.grainHex;
-      ctx.globalAlpha = 0.18 + rand() * 0.22;
-      ctx.lineWidth = 1 + rand() * 1.8;
-      ctx.beginPath();
-      ctx.moveTo(0, gy);
-      ctx.bezierCurveTo(
-        size * 0.33,
-        gy + (rand() - 0.5) * 6,
-        size * 0.66,
-        gy + (rand() - 0.5) * 6,
-        size,
-        gy
-      );
-      ctx.stroke();
-
-      hCtx.strokeStyle = rand() > 0.5 ? 'rgba(215,215,215,0.3)' : 'rgba(65,65,65,0.3)';
-      hCtx.lineWidth = 1.5;
-      hCtx.beginPath();
-      hCtx.moveTo(0, gy);
-      hCtx.lineTo(size, gy);
-      hCtx.stroke();
-    }
-    ctx.globalAlpha = 1;
-
-    // Plank seam groove
-    ctx.fillStyle = 'rgba(20,10,5,0.58)';
-    ctx.fillRect(0, py, size, 2.5);
-    hCtx.fillStyle = '#141414';
-    hCtx.fillRect(0, py, size, 3);
-
-    // Nail heads along weathered boards
-    if (opts.weathered) {
-      for (const nx of [size * 0.08, size * 0.92]) {
-        ctx.fillStyle = '#2A221D';
+      for (let i = 0; i < 32; i++) {
+        const gy = py + rand() * plankH;
+        ctx.strokeStyle = opts.grainHex;
+        ctx.globalAlpha = 0.18 + rand() * 0.22;
+        ctx.lineWidth = 1 + rand() * 1.8;
         ctx.beginPath();
-        ctx.arc(nx, py + plankH * 0.5, 2.5, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.moveTo(0, gy);
+        ctx.bezierCurveTo(
+          size * 0.33,
+          gy + (rand() - 0.5) * 6,
+          size * 0.66,
+          gy + (rand() - 0.5) * 6,
+          size,
+          gy
+        );
+        ctx.stroke();
+
+        hCtx.strokeStyle = rand() > 0.5 ? 'rgba(215,215,215,0.3)' : 'rgba(65,65,65,0.3)';
+        hCtx.lineWidth = 1.5;
+        hCtx.beginPath();
+        hCtx.moveTo(0, gy);
+        hCtx.lineTo(size, gy);
+        hCtx.stroke();
+      }
+      ctx.globalAlpha = 1;
+
+      ctx.fillStyle = 'rgba(20,10,5,0.58)';
+      ctx.fillRect(0, py, size, 2.5);
+      hCtx.fillStyle = '#141414';
+      hCtx.fillRect(0, py, size, 3);
+
+      if (opts.weathered) {
+        for (const nx of [size * 0.08, size * 0.92]) {
+          ctx.fillStyle = '#2A221D';
+          ctx.beginPath();
+          ctx.arc(nx, py + plankH * 0.5, 2.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
     }
-  }
 
-  const map = new THREE.CanvasTexture(c);
-  map.colorSpace = THREE.SRGBColorSpace;
-  map.wrapS = THREE.RepeatWrapping;
-  map.wrapT = THREE.RepeatWrapping;
-  map.repeat.set(rx, ry);
-  map.anisotropy = budget.anisotropy;
+    const map = new THREE.CanvasTexture(c);
+    map.colorSpace = THREE.SRGBColorSpace;
+    map.wrapS = THREE.RepeatWrapping;
+    map.wrapT = THREE.RepeatWrapping;
+    map.repeat.set(rx, ry);
+    map.anisotropy = budget.anisotropy;
+    const normalMap = budget.useNormalMaps ? heightCanvasToNormalTexture(h, 2.4, rx, ry) : null;
+    return { map, normalMap };
+  });
 
-  const normalMap = budget.useNormalMaps ? heightCanvasToNormalTexture(h, 2.4, rx, ry) : undefined;
   return new THREE.MeshStandardMaterial({
-    map,
-    normalMap,
+    map: pair.map,
+    ...(pair.normalMap ? { normalMap: pair.normalMap } : {}),
     normalScale: new THREE.Vector2(0.75, 0.75),
     color: 0xffffff,
     roughness: opts.roughness ?? (opts.weathered ? 0.88 : 0.72),
@@ -494,63 +519,65 @@ export function createCorrugatedMetalPBRMaterial(opts: {
   const size = budget.texSize;
   const rx = opts.repeatX ?? 3;
   const ry = opts.repeatY ?? 1;
-  const rand = seededRand(opts.baseHex.charCodeAt(2) * 31 + 7);
+  const key = `corr_${opts.baseHex}_${opts.rustHex}_${rx}_${ry}_${size}_${budget.useNormalMaps}`;
 
-  const c = document.createElement('canvas');
-  c.width = size;
-  c.height = size;
-  const ctx = c.getContext('2d')!;
+  const pair = getOrBuildCachedPair(key, () => {
+    const rand = seededRand(opts.baseHex.charCodeAt(2) * 31 + 7);
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext('2d')!;
+    const h = document.createElement('canvas');
+    h.width = size;
+    h.height = size;
+    const hCtx = h.getContext('2d')!;
 
-  const h = document.createElement('canvas');
-  h.width = size;
-  h.height = size;
-  const hCtx = h.getContext('2d')!;
+    ctx.fillStyle = opts.baseHex;
+    ctx.fillRect(0, 0, size, size);
 
-  ctx.fillStyle = opts.baseHex;
-  ctx.fillRect(0, 0, size, size);
+    const ribs = 16;
+    const ribW = size / ribs;
+    for (let i = 0; i < ribs; i++) {
+      const x = i * ribW;
+      const grad = ctx.createLinearGradient(x, 0, x + ribW, 0);
+      grad.addColorStop(0, 'rgba(0,0,0,0.28)');
+      grad.addColorStop(0.45, 'rgba(255,255,255,0.16)');
+      grad.addColorStop(1, 'rgba(0,0,0,0.28)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(x, 0, ribW, size);
 
-  const ribs = 16;
-  const ribW = size / ribs;
-  for (let i = 0; i < ribs; i++) {
-    const x = i * ribW;
-    const grad = ctx.createLinearGradient(x, 0, x + ribW, 0);
-    grad.addColorStop(0, 'rgba(0,0,0,0.28)');
-    grad.addColorStop(0.45, 'rgba(255,255,255,0.16)');
-    grad.addColorStop(1, 'rgba(0,0,0,0.28)');
-    ctx.fillStyle = grad;
-    ctx.fillRect(x, 0, ribW, size);
+      const hGrad = hCtx.createLinearGradient(x, 0, x + ribW, 0);
+      hGrad.addColorStop(0, '#222222');
+      hGrad.addColorStop(0.5, '#F0F0F0');
+      hGrad.addColorStop(1, '#222222');
+      hCtx.fillStyle = hGrad;
+      hCtx.fillRect(x, 0, ribW, size);
+    }
 
-    const hGrad = hCtx.createLinearGradient(x, 0, x + ribW, 0);
-    hGrad.addColorStop(0, '#222222');
-    hGrad.addColorStop(0.5, '#F0F0F0');
-    hGrad.addColorStop(1, '#222222');
-    hCtx.fillStyle = hGrad;
-    hCtx.fillRect(x, 0, ribW, size);
-  }
+    for (let i = 0; i < 60; i++) {
+      const rxPos = rand() * size;
+      const ryPos = rand() * size;
+      const rw = 8 + rand() * 32;
+      const rh = 16 + rand() * 88;
+      ctx.fillStyle = opts.rustHex;
+      ctx.globalAlpha = 0.22 + rand() * 0.35;
+      ctx.fillRect(rxPos, ryPos, rw, rh);
+    }
+    ctx.globalAlpha = 1;
 
-  // Rust streaks & oxidation blotches
-  for (let i = 0; i < 65; i++) {
-    const rxPos = rand() * size;
-    const ryPos = rand() * size;
-    const rw = 8 + rand() * 32;
-    const rh = 16 + rand() * 88;
-    ctx.fillStyle = opts.rustHex;
-    ctx.globalAlpha = 0.22 + rand() * 0.35;
-    ctx.fillRect(rxPos, ryPos, rw, rh);
-  }
-  ctx.globalAlpha = 1;
+    const map = new THREE.CanvasTexture(c);
+    map.colorSpace = THREE.SRGBColorSpace;
+    map.wrapS = THREE.RepeatWrapping;
+    map.wrapT = THREE.RepeatWrapping;
+    map.repeat.set(rx, ry);
+    map.anisotropy = budget.anisotropy;
+    const normalMap = budget.useNormalMaps ? heightCanvasToNormalTexture(h, 3.4, rx, ry) : null;
+    return { map, normalMap };
+  });
 
-  const map = new THREE.CanvasTexture(c);
-  map.colorSpace = THREE.SRGBColorSpace;
-  map.wrapS = THREE.RepeatWrapping;
-  map.wrapT = THREE.RepeatWrapping;
-  map.repeat.set(rx, ry);
-  map.anisotropy = budget.anisotropy;
-
-  const normalMap = budget.useNormalMaps ? heightCanvasToNormalTexture(h, 3.4, rx, ry) : undefined;
   return new THREE.MeshStandardMaterial({
-    map,
-    normalMap,
+    map: pair.map,
+    ...(pair.normalMap ? { normalMap: pair.normalMap } : {}),
     normalScale: new THREE.Vector2(1.0, 1.0),
     color: 0xffffff,
     roughness: opts.roughness ?? 0.68,
@@ -568,64 +595,67 @@ export function createRivetedHullPBRMaterial(opts: {
   const size = budget.texSize;
   const rx = opts.repeatX ?? 4;
   const ry = opts.repeatY ?? 2;
+  const creamHex = opts.creamHex ?? '#E4D9C2';
+  const dustHex = opts.dustHex ?? 'rgba(170, 118, 72, 0.22)';
+  const key = `hull_${creamHex}_${dustHex}_${rx}_${ry}_${size}_${budget.useNormalMaps}`;
 
-  const c = document.createElement('canvas');
-  c.width = size;
-  c.height = size;
-  const ctx = c.getContext('2d')!;
-  const h = document.createElement('canvas');
-  h.width = size;
-  h.height = size;
-  const hCtx = h.getContext('2d')!;
+  const pair = getOrBuildCachedPair(key, () => {
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext('2d')!;
+    const h = document.createElement('canvas');
+    h.width = size;
+    h.height = size;
+    const hCtx = h.getContext('2d')!;
 
-  ctx.fillStyle = opts.creamHex ?? '#E4D9C2';
-  ctx.fillRect(0, 0, size, size);
-  hCtx.fillStyle = '#808080';
-  hCtx.fillRect(0, 0, size, size);
+    ctx.fillStyle = creamHex;
+    ctx.fillRect(0, 0, size, size);
+    hCtx.fillStyle = '#808080';
+    hCtx.fillRect(0, 0, size, size);
 
-  // Subtle aluminum siding seams + rivets
-  const panels = 4;
-  const pSize = size / panels;
-  for (let i = 0; i < panels; i++) {
-    const pos = i * pSize;
-    ctx.fillStyle = 'rgba(70,58,45,0.22)';
-    ctx.fillRect(pos, 0, 2, size);
-    ctx.fillRect(0, pos, size, 2);
-    hCtx.fillStyle = '#303030';
-    hCtx.fillRect(pos, 0, 2, size);
-    hCtx.fillRect(0, pos, size, 2);
+    const panels = 4;
+    const pSize = size / panels;
+    for (let i = 0; i < panels; i++) {
+      const pos = i * pSize;
+      ctx.fillStyle = 'rgba(70,58,45,0.22)';
+      ctx.fillRect(pos, 0, 2, size);
+      ctx.fillRect(0, pos, size, 2);
+      hCtx.fillStyle = '#303030';
+      hCtx.fillRect(pos, 0, 2, size);
+      hCtx.fillRect(0, pos, size, 2);
 
-    // Rivet rows beside vertical seams
-    for (let rY = 12; rY < size; rY += 24) {
-      ctx.fillStyle = 'rgba(90,78,66,0.34)';
-      ctx.beginPath();
-      ctx.arc(pos + 7, rY, 2, 0, Math.PI * 2);
-      ctx.fill();
-      hCtx.fillStyle = '#EFEFEF';
-      hCtx.beginPath();
-      hCtx.arc(pos + 7, rY, 2.2, 0, Math.PI * 2);
-      hCtx.fill();
+      for (let rY = 12; rY < size; rY += 24) {
+        ctx.fillStyle = 'rgba(90,78,66,0.34)';
+        ctx.beginPath();
+        ctx.arc(pos + 7, rY, 2, 0, Math.PI * 2);
+        ctx.fill();
+        hCtx.fillStyle = '#EFEFEF';
+        hCtx.beginPath();
+        hCtx.arc(pos + 7, rY, 2.2, 0, Math.PI * 2);
+        hCtx.fill();
+      }
     }
-  }
 
-  // Sun-baked desert dust gradient near panel bottoms
-  const dustGrad = ctx.createLinearGradient(0, size * 0.65, 0, size);
-  dustGrad.addColorStop(0, 'rgba(170, 118, 72, 0)');
-  dustGrad.addColorStop(1, opts.dustHex ?? 'rgba(170, 118, 72, 0.22)');
-  ctx.fillStyle = dustGrad;
-  ctx.fillRect(0, size * 0.65, size, size * 0.35);
+    const dustGrad = ctx.createLinearGradient(0, size * 0.65, 0, size);
+    dustGrad.addColorStop(0, 'rgba(170, 118, 72, 0)');
+    dustGrad.addColorStop(1, dustHex);
+    ctx.fillStyle = dustGrad;
+    ctx.fillRect(0, size * 0.65, size, size * 0.35);
 
-  const map = new THREE.CanvasTexture(c);
-  map.colorSpace = THREE.SRGBColorSpace;
-  map.wrapS = THREE.RepeatWrapping;
-  map.wrapT = THREE.RepeatWrapping;
-  map.repeat.set(rx, ry);
-  map.anisotropy = budget.anisotropy;
+    const map = new THREE.CanvasTexture(c);
+    map.colorSpace = THREE.SRGBColorSpace;
+    map.wrapS = THREE.RepeatWrapping;
+    map.wrapT = THREE.RepeatWrapping;
+    map.repeat.set(rx, ry);
+    map.anisotropy = budget.anisotropy;
+    const normalMap = budget.useNormalMaps ? heightCanvasToNormalTexture(h, 2.0, rx, ry) : null;
+    return { map, normalMap };
+  });
 
-  const normalMap = budget.useNormalMaps ? heightCanvasToNormalTexture(h, 2.0, rx, ry) : undefined;
   return new THREE.MeshStandardMaterial({
-    map,
-    normalMap,
+    map: pair.map,
+    ...(pair.normalMap ? { normalMap: pair.normalMap } : {}),
     normalScale: new THREE.Vector2(0.55, 0.55),
     color: 0xffffff,
     roughness: 0.48,
@@ -636,56 +666,59 @@ export function createRivetedHullPBRMaterial(opts: {
 export function createLinoleumPBRMaterial(): THREE.MeshStandardMaterial {
   const budget = getProceduralDetailBudget();
   const size = budget.texSize;
-  const rand = seededRand(1986);
+  const key = `linoleum_${size}_${budget.useNormalMaps}`;
 
-  const c = document.createElement('canvas');
-  c.width = size;
-  c.height = size;
-  const ctx = c.getContext('2d')!;
-  const h = document.createElement('canvas');
-  h.width = size;
-  h.height = size;
-  const hCtx = h.getContext('2d')!;
+  const pair = getOrBuildCachedPair(key, () => {
+    const rand = seededRand(1986);
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext('2d')!;
+    const h = document.createElement('canvas');
+    h.width = size;
+    h.height = size;
+    const hCtx = h.getContext('2d')!;
 
-  ctx.fillStyle = '#6B6254';
-  ctx.fillRect(0, 0, size, size);
-  hCtx.fillStyle = '#888888';
-  hCtx.fillRect(0, 0, size, size);
+    ctx.fillStyle = '#6B6254';
+    ctx.fillRect(0, 0, size, size);
+    hCtx.fillStyle = '#888888';
+    hCtx.fillRect(0, 0, size, size);
 
-  const tiles = 4;
-  const tileS = size / tiles;
-  for (let ty = 0; ty < tiles; ty++) {
-    for (let tx = 0; tx < tiles; tx++) {
-      const alt = (tx + ty) % 2 === 0;
-      ctx.fillStyle = alt ? '#716757' : '#5E5649';
-      ctx.fillRect(tx * tileS, ty * tileS, tileS, tileS);
-      ctx.strokeStyle = 'rgba(28,24,20,0.52)';
-      ctx.lineWidth = 2;
-      ctx.strokeRect(tx * tileS, ty * tileS, tileS, tileS);
+    const tiles = 4;
+    const tileS = size / tiles;
+    for (let ty = 0; ty < tiles; ty++) {
+      for (let tx = 0; tx < tiles; tx++) {
+        const alt = (tx + ty) % 2 === 0;
+        ctx.fillStyle = alt ? '#716757' : '#5E5649';
+        ctx.fillRect(tx * tileS, ty * tileS, tileS, tileS);
+        ctx.strokeStyle = 'rgba(28,24,20,0.52)';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(tx * tileS, ty * tileS, tileS, tileS);
 
-      hCtx.strokeStyle = '#2A2A2A';
-      hCtx.lineWidth = 2.5;
-      hCtx.strokeRect(tx * tileS, ty * tileS, tileS, tileS);
+        hCtx.strokeStyle = '#2A2A2A';
+        hCtx.lineWidth = 2.5;
+        hCtx.strokeRect(tx * tileS, ty * tileS, tileS, tileS);
+      }
     }
-  }
 
-  // Retro linoleum terrazzo flecks & boot scuffs
-  for (let i = 0; i < size * 5; i++) {
-    ctx.fillStyle = rand() > 0.5 ? 'rgba(235,220,190,0.16)' : 'rgba(35,28,22,0.18)';
-    ctx.fillRect(rand() * size, rand() * size, 2 + rand() * 3, 2 + rand() * 3);
-  }
+    for (let i = 0; i < size * 4; i++) {
+      ctx.fillStyle = rand() > 0.5 ? 'rgba(235,220,190,0.16)' : 'rgba(35,28,22,0.18)';
+      ctx.fillRect(rand() * size, rand() * size, 2 + rand() * 3, 2 + rand() * 3);
+    }
 
-  const map = new THREE.CanvasTexture(c);
-  map.colorSpace = THREE.SRGBColorSpace;
-  map.wrapS = THREE.RepeatWrapping;
-  map.wrapT = THREE.RepeatWrapping;
-  map.repeat.set(3, 6);
-  map.anisotropy = budget.anisotropy;
+    const map = new THREE.CanvasTexture(c);
+    map.colorSpace = THREE.SRGBColorSpace;
+    map.wrapS = THREE.RepeatWrapping;
+    map.wrapT = THREE.RepeatWrapping;
+    map.repeat.set(3, 6);
+    map.anisotropy = budget.anisotropy;
+    const normalMap = budget.useNormalMaps ? heightCanvasToNormalTexture(h, 1.8, 3, 6) : null;
+    return { map, normalMap };
+  });
 
-  const normalMap = budget.useNormalMaps ? heightCanvasToNormalTexture(h, 1.8, 3, 6) : undefined;
   return new THREE.MeshStandardMaterial({
-    map,
-    normalMap,
+    map: pair.map,
+    ...(pair.normalMap ? { normalMap: pair.normalMap } : {}),
     normalScale: new THREE.Vector2(0.5, 0.5),
     color: 0xffffff,
     roughness: 0.78,
@@ -702,54 +735,57 @@ export function createSandstonePBRMaterial(opts?: {
   const size = budget.texSize;
   const rx = opts?.repeatX ?? 2;
   const ry = opts?.repeatY ?? 2;
-  const rand = seededRand(505);
+  const key = `sandstone_${opts?.baseHex ?? 'std'}_${rx}_${ry}_${size}_${budget.useNormalMaps}`;
 
-  const c = document.createElement('canvas');
-  c.width = size;
-  c.height = size;
-  const ctx = c.getContext('2d')!;
-  const h = document.createElement('canvas');
-  h.width = size;
-  h.height = size;
-  const hCtx = h.getContext('2d')!;
+  const pair = getOrBuildCachedPair(key, () => {
+    const rand = seededRand(505);
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext('2d')!;
+    const h = document.createElement('canvas');
+    h.width = size;
+    h.height = size;
+    const hCtx = h.getContext('2d')!;
 
-  const bands = ['#9E4E2E', '#B5623A', '#883F26', '#C27848', '#7D3B23', '#AB5935'];
-  let y = 0;
-  while (y < size) {
-    const bh = 10 + rand() * 28;
-    ctx.fillStyle = bands[Math.floor(rand() * bands.length)];
-    ctx.fillRect(0, y, size, bh);
+    const bands = ['#9E4E2E', '#B5623A', '#883F26', '#C27848', '#7D3B23', '#AB5935'];
+    let y = 0;
+    while (y < size) {
+      const bh = 10 + rand() * 28;
+      ctx.fillStyle = bands[Math.floor(rand() * bands.length)];
+      ctx.fillRect(0, y, size, bh);
 
-    const hv = Math.round(70 + rand() * 130);
-    hCtx.fillStyle = rgbStr(hv, hv, hv);
-    hCtx.fillRect(0, y, size, bh);
+      const hv = Math.round(70 + rand() * 130);
+      hCtx.fillStyle = rgbStr(hv, hv, hv);
+      hCtx.fillRect(0, y, size, bh);
 
-    // Sedimentary fracture line
-    ctx.fillStyle = 'rgba(42,18,10,0.35)';
-    ctx.fillRect(0, y, size, 2);
-    hCtx.fillStyle = '#202020';
-    hCtx.fillRect(0, y, size, 2);
-    y += bh;
-  }
+      ctx.fillStyle = 'rgba(42,18,10,0.35)';
+      ctx.fillRect(0, y, size, 2);
+      hCtx.fillStyle = '#202020';
+      hCtx.fillRect(0, y, size, 2);
+      y += bh;
+    }
 
-  for (let i = 0; i < size * 8; i++) {
-    const gx = rand() * size;
-    const gy = rand() * size;
-    ctx.fillStyle = rand() > 0.5 ? 'rgba(255,220,180,0.08)' : 'rgba(40,18,10,0.12)';
-    ctx.fillRect(gx, gy, 3, 2);
-  }
+    for (let i = 0; i < size * 6; i++) {
+      const gx = rand() * size;
+      const gy = rand() * size;
+      ctx.fillStyle = rand() > 0.5 ? 'rgba(255,220,180,0.08)' : 'rgba(40,18,10,0.12)';
+      ctx.fillRect(gx, gy, 3, 2);
+    }
 
-  const map = new THREE.CanvasTexture(c);
-  map.colorSpace = THREE.SRGBColorSpace;
-  map.wrapS = THREE.RepeatWrapping;
-  map.wrapT = THREE.RepeatWrapping;
-  map.repeat.set(rx, ry);
-  map.anisotropy = budget.anisotropy;
+    const map = new THREE.CanvasTexture(c);
+    map.colorSpace = THREE.SRGBColorSpace;
+    map.wrapS = THREE.RepeatWrapping;
+    map.wrapT = THREE.RepeatWrapping;
+    map.repeat.set(rx, ry);
+    map.anisotropy = budget.anisotropy;
+    const normalMap = budget.useNormalMaps ? heightCanvasToNormalTexture(h, 2.8, rx, ry) : null;
+    return { map, normalMap };
+  });
 
-  const normalMap = budget.useNormalMaps ? heightCanvasToNormalTexture(h, 2.8, rx, ry) : undefined;
   return new THREE.MeshStandardMaterial({
-    map,
-    normalMap,
+    map: pair.map,
+    ...(pair.normalMap ? { normalMap: pair.normalMap } : {}),
     normalScale: new THREE.Vector2(0.95, 0.95),
     color: 0xffffff,
     roughness: 0.92,
@@ -766,74 +802,219 @@ export function createDesertGroundPBRMaterial(opts: {
   const budget = getProceduralDetailBudget();
   const size = budget.texSize;
   const rep = opts.repeat ?? 16;
-  const rand = seededRand(991);
+  const key = `ground_${opts.baseHex}_${opts.grainHex}_${opts.pebbleHex}_${rep}_${size}_${budget.useNormalMaps}`;
 
-  const c = document.createElement('canvas');
-  c.width = size;
-  c.height = size;
-  const ctx = c.getContext('2d')!;
-  const h = document.createElement('canvas');
-  h.width = size;
-  h.height = size;
-  const hCtx = h.getContext('2d')!;
+  const pair = getOrBuildCachedPair(key, () => {
+    const rand = seededRand(991);
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext('2d')!;
+    const h = document.createElement('canvas');
+    h.width = size;
+    h.height = size;
+    const hCtx = h.getContext('2d')!;
 
-  ctx.fillStyle = opts.baseHex;
-  ctx.fillRect(0, 0, size, size);
-  hCtx.fillStyle = '#808080';
-  hCtx.fillRect(0, 0, size, size);
+    ctx.fillStyle = opts.baseHex;
+    ctx.fillRect(0, 0, size, size);
+    hCtx.fillStyle = '#808080';
+    hCtx.fillRect(0, 0, size, size);
 
-  // Wind-rippled sand/gravel waves
-  for (let y = 0; y < size; y += 12) {
-    ctx.strokeStyle = opts.grainHex;
-    ctx.globalAlpha = 0.14;
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.bezierCurveTo(size * 0.3, y + 5, size * 0.7, y - 5, size, y);
-    ctx.stroke();
+    for (let y = 0; y < size; y += 12) {
+      ctx.strokeStyle = opts.grainHex;
+      ctx.globalAlpha = 0.14;
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.bezierCurveTo(size * 0.3, y + 5, size * 0.7, y - 5, size, y);
+      ctx.stroke();
 
-    hCtx.strokeStyle = 'rgba(200,200,200,0.35)';
-    hCtx.lineWidth = 5;
-    hCtx.beginPath();
-    hCtx.moveTo(0, y);
-    hCtx.bezierCurveTo(size * 0.3, y + 5, size * 0.7, y - 5, size, y);
-    hCtx.stroke();
-  }
-  ctx.globalAlpha = 1;
+      hCtx.strokeStyle = 'rgba(200,200,200,0.35)';
+      hCtx.lineWidth = 5;
+      hCtx.beginPath();
+      hCtx.moveTo(0, y);
+      hCtx.bezierCurveTo(size * 0.3, y + 5, size * 0.7, y - 5, size, y);
+      hCtx.stroke();
+    }
+    ctx.globalAlpha = 1;
 
-  // Pebbles & dry cracks
-  for (let i = 0; i < size * 4; i++) {
-    const px = rand() * size;
-    const py = rand() * size;
-    const pr = 1 + rand() * 2.5;
-    ctx.fillStyle = rand() > 0.4 ? opts.pebbleHex : opts.grainHex;
-    ctx.globalAlpha = 0.25 + rand() * 0.3;
-    ctx.beginPath();
-    ctx.arc(px, py, pr, 0, Math.PI * 2);
-    ctx.fill();
+    for (let i = 0; i < size * 4; i++) {
+      const px = rand() * size;
+      const py = rand() * size;
+      const pr = 1 + rand() * 2.5;
+      ctx.fillStyle = rand() > 0.4 ? opts.pebbleHex : opts.grainHex;
+      ctx.globalAlpha = 0.25 + rand() * 0.3;
+      ctx.beginPath();
+      ctx.arc(px, py, pr, 0, Math.PI * 2);
+      ctx.fill();
 
-    hCtx.fillStyle = rand() > 0.5 ? '#D8D8D8' : '#404040';
-    hCtx.beginPath();
-    hCtx.arc(px, py, pr, 0, Math.PI * 2);
-    hCtx.fill();
-  }
-  ctx.globalAlpha = 1;
+      hCtx.fillStyle = rand() > 0.5 ? '#D8D8D8' : '#404040';
+      hCtx.beginPath();
+      hCtx.arc(px, py, pr, 0, Math.PI * 2);
+      hCtx.fill();
+    }
+    ctx.globalAlpha = 1;
 
-  const map = new THREE.CanvasTexture(c);
-  map.colorSpace = THREE.SRGBColorSpace;
-  map.wrapS = THREE.RepeatWrapping;
-  map.wrapT = THREE.RepeatWrapping;
-  map.repeat.set(rep, rep);
-  map.anisotropy = budget.anisotropy;
+    const map = new THREE.CanvasTexture(c);
+    map.colorSpace = THREE.SRGBColorSpace;
+    map.wrapS = THREE.RepeatWrapping;
+    map.wrapT = THREE.RepeatWrapping;
+    map.repeat.set(rep, rep);
+    map.anisotropy = budget.anisotropy;
+    const normalMap = budget.useNormalMaps ? heightCanvasToNormalTexture(h, 2.2, rep, rep) : null;
+    return { map, normalMap };
+  });
 
-  const normalMap = budget.useNormalMaps ? heightCanvasToNormalTexture(h, 2.2, rep, rep) : undefined;
   return new THREE.MeshStandardMaterial({
-    map,
-    normalMap,
+    map: pair.map,
+    ...(pair.normalMap ? { normalMap: pair.normalMap } : {}),
     normalScale: new THREE.Vector2(0.7, 0.7),
     color: 0xffffff,
     roughness: 0.94,
     metalness: 0.03,
+  });
+}
+
+export function createAsphaltPBRMaterial(opts?: {
+  baseHex?: string;
+  cracked?: boolean;
+  repeat?: number;
+}): THREE.MeshStandardMaterial {
+  const budget = getProceduralDetailBudget();
+  const size = budget.texSize;
+  const rep = opts?.repeat ?? 14;
+  const baseHex = opts?.baseHex ?? '#3A3E44';
+  const cracked = opts?.cracked ?? true;
+  const key = `asphalt_${baseHex}_${cracked}_${rep}_${size}_${budget.useNormalMaps}`;
+
+  const pair = getOrBuildCachedPair(key, () => {
+    const rand = seededRand(404);
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext('2d')!;
+    const h = document.createElement('canvas');
+    h.width = size;
+    h.height = size;
+    const hCtx = h.getContext('2d')!;
+
+    ctx.fillStyle = baseHex;
+    ctx.fillRect(0, 0, size, size);
+    hCtx.fillStyle = '#828282';
+    hCtx.fillRect(0, 0, size, size);
+
+    for (let i = 0; i < size * 8; i++) {
+      const x = rand() * size;
+      const y = rand() * size;
+      const r = 0.8 + rand() * 1.8;
+      ctx.fillStyle = rand() > 0.5 ? 'rgba(220,224,230,0.12)' : 'rgba(14,16,20,0.22)';
+      ctx.fillRect(x, y, r, r);
+      hCtx.fillStyle = rand() > 0.5 ? '#B8B8B8' : '#4C4C4C';
+      hCtx.fillRect(x, y, r, r);
+    }
+
+    if (cracked) {
+      ctx.strokeStyle = 'rgba(16,18,22,0.65)';
+      hCtx.strokeStyle = '#181818';
+      ctx.lineWidth = 1.5;
+      hCtx.lineWidth = 2;
+      for (let k = 0; k < 5; k++) {
+        let cx = rand() * size;
+        let cy = rand() * size;
+        ctx.beginPath();
+        hCtx.beginPath();
+        ctx.moveTo(cx, cy);
+        hCtx.moveTo(cx, cy);
+        for (let seg = 0; seg < 6; seg++) {
+          cx += (rand() - 0.5) * (size * 0.25);
+          cy += (rand() - 0.5) * (size * 0.25);
+          ctx.lineTo(cx, cy);
+          hCtx.lineTo(cx, cy);
+        }
+        ctx.stroke();
+        hCtx.stroke();
+      }
+    }
+
+    const map = new THREE.CanvasTexture(c);
+    map.colorSpace = THREE.SRGBColorSpace;
+    map.wrapS = THREE.RepeatWrapping;
+    map.wrapT = THREE.RepeatWrapping;
+    map.repeat.set(rep, rep);
+    map.anisotropy = budget.anisotropy;
+    const normalMap = budget.useNormalMaps ? heightCanvasToNormalTexture(h, 2.0, rep, rep) : null;
+    return { map, normalMap };
+  });
+
+  return new THREE.MeshStandardMaterial({
+    map: pair.map,
+    ...(pair.normalMap ? { normalMap: pair.normalMap } : {}),
+    normalScale: new THREE.Vector2(0.65, 0.65),
+    color: 0xffffff,
+    roughness: 0.91,
+    metalness: 0.04,
+  });
+}
+
+export function createAdobeStuccoPBRMaterial(opts?: {
+  baseHex?: string;
+  repeatX?: number;
+  repeatY?: number;
+}): THREE.MeshStandardMaterial {
+  const budget = getProceduralDetailBudget();
+  const size = budget.texSize;
+  const rx = opts?.repeatX ?? 3;
+  const ry = opts?.repeatY ?? 2;
+  const baseHex = opts?.baseHex ?? '#C99771';
+  const key = `adobe_${baseHex}_${rx}_${ry}_${size}_${budget.useNormalMaps}`;
+
+  const pair = getOrBuildCachedPair(key, () => {
+    const rand = seededRand(712);
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext('2d')!;
+    const h = document.createElement('canvas');
+    h.width = size;
+    h.height = size;
+    const hCtx = h.getContext('2d')!;
+
+    ctx.fillStyle = baseHex;
+    ctx.fillRect(0, 0, size, size);
+    hCtx.fillStyle = '#808080';
+    hCtx.fillRect(0, 0, size, size);
+
+    for (let i = 0; i < size * 5; i++) {
+      const x = rand() * size;
+      const y = rand() * size;
+      const rad = 3 + rand() * 10;
+      ctx.fillStyle = rand() > 0.5 ? 'rgba(255,235,210,0.08)' : 'rgba(80,45,25,0.09)';
+      ctx.beginPath();
+      ctx.arc(x, y, rad, 0, Math.PI * 2);
+      ctx.fill();
+      hCtx.fillStyle = rand() > 0.5 ? 'rgba(180,180,180,0.22)' : 'rgba(90,90,90,0.22)';
+      hCtx.beginPath();
+      hCtx.arc(x, y, rad, 0, Math.PI * 2);
+      hCtx.fill();
+    }
+
+    const map = new THREE.CanvasTexture(c);
+    map.colorSpace = THREE.SRGBColorSpace;
+    map.wrapS = THREE.RepeatWrapping;
+    map.wrapT = THREE.RepeatWrapping;
+    map.repeat.set(rx, ry);
+    map.anisotropy = budget.anisotropy;
+    const normalMap = budget.useNormalMaps ? heightCanvasToNormalTexture(h, 1.9, rx, ry) : null;
+    return { map, normalMap };
+  });
+
+  return new THREE.MeshStandardMaterial({
+    map: pair.map,
+    ...(pair.normalMap ? { normalMap: pair.normalMap } : {}),
+    normalScale: new THREE.Vector2(0.65, 0.65),
+    color: 0xffffff,
+    roughness: 0.9,
+    metalness: 0.02,
   });
 }
 
@@ -848,41 +1029,45 @@ export function createBrushedSteelPBRMaterial(opts?: {
   const size = Math.min(budget.texSize, 256);
   const rx = opts?.repeatX ?? 2;
   const ry = opts?.repeatY ?? 2;
-  const rand = seededRand(314);
+  const key = `steel_${rx}_${ry}_${size}_${budget.useNormalMaps}`;
 
-  const c = document.createElement('canvas');
-  c.width = size;
-  c.height = size;
-  const ctx = c.getContext('2d')!;
-  const h = document.createElement('canvas');
-  h.width = size;
-  h.height = size;
-  const hCtx = h.getContext('2d')!;
+  const pair = getOrBuildCachedPair(key, () => {
+    const rand = seededRand(314);
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext('2d')!;
+    const h = document.createElement('canvas');
+    h.width = size;
+    h.height = size;
+    const hCtx = h.getContext('2d')!;
 
-  ctx.fillStyle = '#B4BCC2';
-  ctx.fillRect(0, 0, size, size);
-  hCtx.fillStyle = '#808080';
-  hCtx.fillRect(0, 0, size, size);
+    ctx.fillStyle = '#B4BCC2';
+    ctx.fillRect(0, 0, size, size);
+    hCtx.fillStyle = '#808080';
+    hCtx.fillRect(0, 0, size, size);
 
-  for (let i = 0; i < size * 2; i++) {
-    const y = rand() * size;
-    ctx.fillStyle = rand() > 0.5 ? 'rgba(255,255,255,0.12)' : 'rgba(40,48,54,0.12)';
-    ctx.fillRect(0, y, size, 1.2);
-    hCtx.fillStyle = rand() > 0.5 ? 'rgba(215,215,215,0.35)' : 'rgba(60,60,60,0.35)';
-    hCtx.fillRect(0, y, size, 1.2);
-  }
+    for (let i = 0; i < size * 2; i++) {
+      const y = rand() * size;
+      ctx.fillStyle = rand() > 0.5 ? 'rgba(255,255,255,0.12)' : 'rgba(40,48,54,0.12)';
+      ctx.fillRect(0, y, size, 1.2);
+      hCtx.fillStyle = rand() > 0.5 ? 'rgba(215,215,215,0.35)' : 'rgba(60,60,60,0.35)';
+      hCtx.fillRect(0, y, size, 1.2);
+    }
 
-  const map = new THREE.CanvasTexture(c);
-  map.colorSpace = THREE.SRGBColorSpace;
-  map.wrapS = THREE.RepeatWrapping;
-  map.wrapT = THREE.RepeatWrapping;
-  map.repeat.set(rx, ry);
-  map.anisotropy = budget.anisotropy;
+    const map = new THREE.CanvasTexture(c);
+    map.colorSpace = THREE.SRGBColorSpace;
+    map.wrapS = THREE.RepeatWrapping;
+    map.wrapT = THREE.RepeatWrapping;
+    map.repeat.set(rx, ry);
+    map.anisotropy = budget.anisotropy;
+    const normalMap = budget.useNormalMaps ? heightCanvasToNormalTexture(h, 1.4, rx, ry) : null;
+    return { map, normalMap };
+  });
 
-  const normalMap = budget.useNormalMaps ? heightCanvasToNormalTexture(h, 1.4, rx, ry) : undefined;
   return new THREE.MeshStandardMaterial({
-    map,
-    normalMap,
+    map: pair.map,
+    ...(pair.normalMap ? { normalMap: pair.normalMap } : {}),
     normalScale: new THREE.Vector2(0.35, 0.35),
     color: opts?.color ?? 0xffffff,
     roughness: opts?.roughness ?? 0.32,

@@ -23,7 +23,8 @@ export interface BrewingBadRendererBundle {
   backendName: 'WebGPU' | 'WebGL2';
   renderFrame: (scene: THREE.Scene, camera: THREE.PerspectiveCamera) => void;
   setSize: (width: number, height: number) => void;
-  applyPreset: (preset: GraphicsPreset) => void;
+  applyPreset: (preset: GraphicsPreset, sunLight?: THREE.DirectionalLight | null) => void;
+  pruneShadowCasters: (root: THREE.Object3D, preset: GraphicsPreset) => void;
   setBloomEnabled: (enabled: boolean) => void;
   setVignetteEnabled: (enabled: boolean) => void;
   buildEnvironment: (scene: THREE.Scene) => THREE.Texture | null;
@@ -135,7 +136,6 @@ function createProceduralStudioEnvironmentScene(): THREE.Scene {
   const envScene = new THREE.Scene();
   envScene.background = new THREE.Color(0x28211b);
 
-  // Warm New Mexico desert sun bounce + cool lab skylight softboxes
   const ceilingMat = new THREE.MeshBasicMaterial({ color: 0xffe4c4, side: THREE.DoubleSide });
   const ceiling = new THREE.Mesh(new THREE.PlaneGeometry(16, 16), ceilingMat);
   ceiling.position.set(0, 8, 0);
@@ -176,9 +176,6 @@ export async function createBrewingBadRenderer(
   let renderer: THREE.WebGPURenderer | null = null;
   let isSoftwareGl = false;
 
-  // Step 1: Try native WebGPU ONLY if an adapter is confirmed available.
-  // If WebGPU throws after binding the canvas to 'webgpu', we swap to a fresh
-  // untouched canvas before WebGL2 fallback so getContext('webgl2') never returns null.
   const gpuProbe = await probeWebGPUAdapter();
   if (gpuProbe.available) {
     let candidate: THREE.WebGPURenderer | null = null;
@@ -198,12 +195,10 @@ export async function createBrewingBadRenderer(
         // Ignore partial init disposal failure
       }
       renderer = null;
-      // Crucial: replace potentially 'webgpu'-tainted canvas with a fresh canvas
       activeCanvas = replaceCanvas();
     }
   }
 
-  // Step 2: Resilient WebGL2 Backend with explicitly validated non-null context
   if (!renderer) {
     const acquired = acquireWebGL2Context(activeCanvas, replaceCanvas);
     if (!acquired) {
@@ -227,8 +222,8 @@ export async function createBrewingBadRenderer(
 
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.08;
-  renderer.shadowMap.enabled = !isSoftwareGl;
-  renderer.shadowMap.type = THREE.PCFShadowMap;
+  renderer.shadowMap.enabled = !isSoftwareGl && presetCfg.shadowsEnabled;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.setPixelRatio(
     isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, presetCfg.maxPixelRatio)
   );
@@ -237,12 +232,12 @@ export async function createBrewingBadRenderer(
   const backendName: 'WebGPU' | 'WebGL2' = backend?.isWebGPUBackend ? 'WebGPU' : 'WebGL2';
 
   let renderPipeline: THREE.RenderPipeline | null = null;
+  let usePipelineForCurrentPreset = !isSoftwareGl && presetCfg.useRenderPipeline;
   const bloomGain = uniform(presetCfg.bloomStrength);
   const bloomOn = uniform(1.0);
   const vignetteStrength = uniform(0.42);
   let bloomNodeRef: ReturnType<typeof bloom> | null = null;
 
-  // Use full single-pass MRT Selective Bloom + TSL Vignette + FXAA RenderPipeline on hardware GPUs
   if (!isSoftwareGl) {
     try {
       renderPipeline = new THREE.RenderPipeline(renderer);
@@ -300,16 +295,81 @@ export async function createBrewingBadRenderer(
     }
   };
 
-  const applyPreset = (preset: GraphicsPreset) => {
+  const applyPreset = (preset: GraphicsPreset, sunLight?: THREE.DirectionalLight | null) => {
     const cfg = GRAPHICS_PRESETS[preset] ?? GRAPHICS_PRESETS.HIGH;
     renderer.setPixelRatio(
       isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, cfg.maxPixelRatio)
     );
+    const shadowsOn = !isSoftwareGl && cfg.shadowsEnabled;
+    renderer.shadowMap.enabled = shadowsOn;
+    renderer.shadowMap.type = preset === 'MEDIUM' ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
+    if (sunLight) {
+      sunLight.castShadow = shadowsOn;
+      if (shadowsOn && cfg.shadowMapSize > 0) {
+        if (sunLight.shadow.mapSize.width !== cfg.shadowMapSize) {
+          sunLight.shadow.mapSize.set(cfg.shadowMapSize, cfg.shadowMapSize);
+          sunLight.shadow.map?.dispose();
+          sunLight.shadow.map = null;
+        }
+      }
+    }
+    usePipelineForCurrentPreset = !isSoftwareGl && cfg.useRenderPipeline;
     bloomGain.value = cfg.bloomStrength;
     if (bloomNodeRef) {
       bloomNodeRef.strength.value = cfg.bloomStrength;
       bloomNodeRef.radius.value = cfg.bloomRadius;
     }
+  };
+
+  /**
+   * Prunes shadow casting on small/distant meshes on MEDIUM and disables all shadow casting on LOW,
+   * and toggles decorative micro-props tagged `userData.lodTier` (`'high'` / `'medium'`).
+   */
+  const pruneShadowCasters = (root: THREE.Object3D, preset: GraphicsPreset) => {
+    const cfg = GRAPHICS_PRESETS[preset] ?? GRAPHICS_PRESETS.HIGH;
+    const tmpBox = new THREE.Box3();
+    const tmpSize = new THREE.Vector3();
+
+    root.traverse((obj) => {
+      const lodTier = obj.userData?.lodTier as 'high' | 'medium' | undefined;
+      if (lodTier === 'high') {
+        obj.visible = preset === 'HIGH' || preset === 'ULTRA';
+      } else if (lodTier === 'medium') {
+        obj.visible = preset !== 'LOW';
+      }
+
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh) return;
+
+      if (mesh.userData.origCastShadow === undefined) {
+        mesh.userData.origCastShadow = mesh.castShadow;
+      }
+
+      if (!cfg.shadowsEnabled) {
+        mesh.castShadow = false;
+        mesh.receiveShadow = false;
+        return;
+      }
+
+      mesh.receiveShadow = true;
+      if (!mesh.userData.origCastShadow) {
+        mesh.castShadow = false;
+        return;
+      }
+
+      if (preset === 'MEDIUM' && mesh.geometry) {
+        if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+        if (mesh.geometry.boundingBox) {
+          tmpBox.copy(mesh.geometry.boundingBox);
+          tmpBox.getSize(tmpSize);
+          const maxDim = Math.max(tmpSize.x, tmpSize.y, tmpSize.z);
+          // Skip tiny decorative shadow casters (< 0.28m) on MEDIUM to slash shadow-pass draw calls
+          mesh.castShadow = maxDim >= 0.28;
+          return;
+        }
+      }
+      mesh.castShadow = true;
+    });
   };
 
   const setBloomEnabled = (enabled: boolean) => {
@@ -321,7 +381,7 @@ export async function createBrewingBadRenderer(
   };
 
   const renderFrame = (targetScene: THREE.Scene, targetCamera: THREE.PerspectiveCamera) => {
-    if (renderPipeline && !isSoftwareGl) {
+    if (renderPipeline && usePipelineForCurrentPreset && !isSoftwareGl) {
       renderPipeline.render();
     } else {
       renderer.render(targetScene, targetCamera);
@@ -336,7 +396,6 @@ export async function createBrewingBadRenderer(
     camera.updateProjectionMatrix();
   };
 
-  // Software-WebGL frame pacing using WebGL2 fenceSync when running on SwiftShader
   const scheduleNextSoftwareFrame = (cb: () => void): number => {
     try {
       const gl = (renderer.getContext?.() as WebGL2RenderingContext | null) ?? null;
@@ -378,6 +437,7 @@ export async function createBrewingBadRenderer(
     renderFrame,
     setSize,
     applyPreset,
+    pruneShadowCasters,
     setBloomEnabled,
     setVignetteEnabled,
     buildEnvironment,

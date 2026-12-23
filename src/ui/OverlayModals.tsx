@@ -101,11 +101,12 @@ export function SettingsModal({
             <div className="font-display font-bold text-[11px] uppercase text-[#9CA3AF] mb-1.5">
               Graphics Preset ({snap.rendererBackend})
             </div>
-            <div className="grid grid-cols-3 gap-2">
-              {(['MEDIUM', 'HIGH', 'ULTRA'] as GraphicsPreset[]).map((preset) => (
+            <div className="grid grid-cols-4 gap-2">
+              {(['LOW', 'MEDIUM', 'HIGH', 'ULTRA'] as GraphicsPreset[]).map((preset) => (
                 <button
                   key={preset}
                   type="button"
+                  data-testid={`preset-${preset.toLowerCase()}`}
                   onClick={() => onUpdateSettings({ graphicsPreset: preset })}
                   className={`py-2 rounded-lg border font-display font-bold uppercase cursor-pointer transition-colors ${
                     snap.settings.graphicsPreset === preset
@@ -200,6 +201,20 @@ export function SettingsModal({
                 {Math.round(snap.settings.sfxVolume * 100)}%
               </span>
             </label>
+            <div className="flex items-center justify-between pt-1">
+              <span className="text-[#D1D5DB]">Alert Haptics / Vibration</span>
+              <button
+                type="button"
+                onClick={() => onUpdateSettings({ hapticsEnabled: !snap.settings.hapticsEnabled })}
+                className={`px-3 py-1 rounded border text-[11px] font-display font-bold uppercase cursor-pointer ${
+                  snap.settings.hapticsEnabled
+                    ? 'bg-[#0B5D34]/60 border-[#34D399]/60 text-white'
+                    : 'bg-white/5 border-white/15 text-[#9CA3AF]'
+                }`}
+              >
+                {snap.settings.hapticsEnabled ? 'Enabled' : 'Off'}
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -239,16 +254,16 @@ export function CreditsOverlay({
       onPointerDown={(e) => e.stopPropagation()}
     >
       <div className="text-xs uppercase tracking-[0.22em] text-[#00E5FF] font-display font-bold">
-        Part 1 Ending Credits · Twilight Desert Orbit
+        Part 2 Ending Credits · Cartel Retaliation
       </div>
 
       <div className="my-auto flex flex-col items-center gap-8 animate-credits-roll text-center">
-        <PeriodicCreditLine symbol="Br" num="35" rest="ewing Bad" sub="Part 1: The Desert Hustle" />
+        <PeriodicCreditLine symbol="Br" num="35" rest="ewing Bad" sub="Part 2: Cartel Retaliation" />
         <PeriodicCreditLine symbol="Bo" num="05" rest="osted By Caffeine Studios" sub="Created & Engineered" />
         <PeriodicCreditLine symbol="K" num="19" rest="lasik 3D" sub="Featuring Jolz, Duminiki & Lilo 3D" />
         <PeriodicCreditLine symbol="Li" num="03" rest="lo's Garden" sub="Featuring Pixelilo & The Desert Sprout" />
         <p className="text-sm text-[#F5D08A] font-serif-title italic max-w-md">
-          &ldquo;Part 2: Cartel Retaliation — Tio &amp; the Twins are crossing the border.&rdquo;
+          &ldquo;Part 3: The Corporate Empire — Courthouse Plaza &amp; Los Caf&eacute; Hermanos await.&rdquo;
         </p>
       </div>
 

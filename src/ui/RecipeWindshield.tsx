@@ -12,7 +12,7 @@ export function RecipeWindshield({ open, onClose }: RecipeWindshieldProps) {
 
   return (
     <aside
-      className="fixed top-[148px] left-4 z-30 w-[310px] max-h-[calc(100vh-300px)] overflow-y-auto hud-panel-solid rounded-xl p-4"
+      className="fixed top-[132px] left-4 z-30 w-[300px] max-h-[calc(100vh-240px)] overflow-y-auto hud-panel-solid rounded-xl p-4"
       onPointerDown={(e) => e.stopPropagation()}
       aria-label="Master Recipe Book"
     >
@@ -35,7 +35,7 @@ export function RecipeWindshield({ open, onClose }: RecipeWindshieldProps) {
 
       <div className="space-y-3">
         {RECIPES.map((recipe) => {
-          const lockedFuture = recipe.part > 1;
+          const lockedFuture = recipe.part > 2;
           return (
             <div
               key={recipe.id}

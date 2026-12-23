@@ -31,7 +31,7 @@ export function TitleScreen({
       {/* Top Studio Attribution */}
       <div className="flex items-center justify-between pointer-events-auto" onPointerDown={(e) => e.stopPropagation()}>
         <div className="text-xs tracking-[0.22em] uppercase text-[#D6D3D1] font-display font-semibold">
-          BoostedByCaffeine Studios <span className="text-[#9CA3AF]">·</span> Part 1: The Desert Hustle
+          BoostedByCaffeine Studios <span className="text-[#9CA3AF]">·</span> Part 2: Cartel Retaliation
         </div>
         <div className="flex items-center gap-3">
           <button
@@ -127,13 +127,13 @@ export function TitleScreen({
       {/* Bottom Safe Margin: Single Flat Control-Hint Line */}
       <div className="flex items-center justify-between text-xs text-[#D1D5DB] text-stroke-dark">
         <div>
-          1-5 Lab Stations <span className="mx-1.5 text-[#6B7280]">·</span> Space Stop Boiler / Advance{' '}
+          1-5 Lab Stations <span className="mx-1.5 text-[#6B7280]">·</span> E Smart Step{' '}
+          <span className="mx-1.5 text-[#6B7280]">·</span> Space Boil <span className="mx-1.5 text-[#6B7280]">·</span> X Stash{' '}
           <span className="mx-1.5 text-[#6B7280]">·</span> R Recipes <span className="mx-1.5 text-[#6B7280]">·</span> I Pantry{' '}
-          <span className="mx-1.5 text-[#6B7280]">·</span> M Turf Map <span className="mx-1.5 text-[#6B7280]">·</span> F Gear Shop{' '}
-          <span className="mx-1.5 text-[#6B7280]">·</span> Esc Pause
+          <span className="mx-1.5 text-[#6B7280]">·</span> M Turf <span className="mx-1.5 text-[#6B7280]">·</span> F Gear
         </div>
         <div className="text-[#9CA3AF] tabular-nums">
-          {rendererBackend} · Desktop Edition v1.0
+          {rendererBackend} · Desktop Edition v1.2
         </div>
       </div>
     </div>

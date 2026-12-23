@@ -46,6 +46,25 @@ function ProceduralStageDiorama({ territory }: { territory: TerritorySpec }) {
           <circle cx="282" cy="121" r="6" fill="#18181B" />
         </g>
       )}
+      {diorama.silhouetteKind === 'south_valley' && (
+        <g>
+          <rect x="184" y="76" width="112" height="46" fill="#7D4E3D" />
+          <rect x="180" y="70" width="120" height="8" fill="#5A3327" />
+          <rect x="196" y="56" width="88" height="14" rx="2" fill="#2A0F1A" stroke="#FF5252" strokeWidth="2" />
+          <text x="240" y="66" fill="#FF7043" fontSize="8" fontWeight="800" fontFamily="Montserrat, sans-serif" textAnchor="middle">
+            SALAMANCAFE
+          </text>
+        </g>
+      )}
+      {diorama.silhouetteKind === 'superstore' && (
+        <g>
+          <rect x="172" y="72" width="136" height="48" fill="#CFD8DC" />
+          <rect x="172" y="72" width="136" height="10" fill="#1E3A8A" />
+          <rect x="208" y="108" width="58" height="15" rx="3" fill="#111317" stroke="#9CA3AF" strokeWidth="1" />
+          <circle cx="220" cy="124" r="5" fill="#090A0C" />
+          <circle cx="254" cy="124" r="5" fill="#090A0C" />
+        </g>
+      )}
       {!territory.playableInPart1 && (
         <g>
           <rect width="320" height="180" fill="rgba(10, 13, 14, 0.56)" />
@@ -101,7 +120,7 @@ export function TurfMapModal({ open, snap, onClose, onDriveToStage }: TurfMapMod
               <span>Albuquerque Territory Map</span>
             </h2>
             <p className="text-xs text-[#9CA3AF] mt-0.5">
-              Part 1: Stages 1 - 2 Active · Stages 3 - 8 Locked for Upcoming Expansions
+              Part 2 Active: Stages 1 - 4 Playable · Stages 5 - 8 Locked for Upcoming Expansions
             </p>
           </div>
           <button
@@ -265,7 +284,9 @@ export function TurfMapModal({ open, snap, onClose, onDriveToStage }: TurfMapMod
                   }}
                   className="w-full py-3 px-4 rounded-lg bg-[#0B5D34] hover:bg-[#107845] disabled:opacity-40 text-white font-display font-bold text-xs uppercase tracking-wider cursor-pointer transition-colors"
                 >
-                  {canDrive ? `Drive RV to ${selected.name}` : 'Conquer Stage 1 (100% Turf) to Unlock'}
+                  {canDrive
+                    ? `Drive RV to ${selected.name}`
+                    : `Conquer Stage ${Math.max(1, selected.id - 1)} (100% Turf) to Unlock`}
                 </button>
               )}
             </div>

@@ -126,13 +126,20 @@ export class CustomerQueue {
       entityGroup.add(genericRig.group);
 
       const roll = Math.random();
-      if (options.stageId === 2 && hasBlue && roll < 0.55) {
+      const hasRicin = options.unlockedItems.includes('ricin_amon');
+      if (options.stageId >= 3 && hasRicin && roll < 0.36) {
+        recipeId = 'tio_cortado';
+        forbidsChiliP = true;
+        requiredMinPurity = options.stageId === 4 ? 75 : 70;
+      } else if (options.stageId >= 2 && hasBlue && roll < (options.stageId >= 3 ? 0.76 : 0.55)) {
         recipeId = 'blue_crema_latte';
         forbidsChiliP = true;
-      } else if (roll < 0.55) {
+        requiredMinPurity = options.stageId === 4 ? 76 : options.stageId === 3 ? 70 : 65;
+      } else if (options.stageId <= 2 && roll < 0.55) {
         recipeId = 'chili_p_drip';
       } else {
         recipeId = 'plain_drip';
+        requiredMinPurity = options.stageId >= 3 ? 62 : requiredMinPurity;
       }
     }
 
@@ -226,12 +233,18 @@ export class CustomerQueue {
       unlockedItems: string[];
       companions: CompanionId[];
       shiftsSinceJolz: number;
+      bellRushActive?: boolean;
+      gothicLatteBuffActive?: boolean;
+      withdrawalFrozen?: boolean;
+      stakeoutSpawnSlowdown?: boolean;
+      stepBackForTwins?: boolean;
     }
   ): { spawnedRare?: CustomerArchetype } {
     let spawnedRare: CustomerArchetype | undefined;
 
-    if (!this.current && opts.allowSpawning) {
-      this.spawnDelay -= dt;
+    if (!this.current && opts.allowSpawning && !opts.stepBackForTwins) {
+      const spawnRate = opts.stakeoutSpawnSlowdown ? 0.75 : 1.0; // -25% spawns at 75%+ DEA Stakeout
+      this.spawnDelay -= dt * spawnRate;
       if (this.spawnDelay <= 0) {
         // Rare studio cameo & Jolz & Duminiki spawn rolls
         let archetype: CustomerArchetype = 'generic';
@@ -250,10 +263,18 @@ export class CustomerQueue {
 
     if (this.current) {
       const ent = this.current;
-      const dist = ent.group.position.distanceTo(ent.targetPos);
+      // During Stage 4 Twins Ambush, regular suburban shoppers freeze and step cautiously back
+      const desiredX = opts.stepBackForTwins ? 3.85 : ent.targetPos.x;
+      const desiredZ = opts.stepBackForTwins ? -1.45 : ent.targetPos.z;
+      const dx = desiredX - ent.group.position.x;
+      const dz = desiredZ - ent.group.position.z;
+      const dist = Math.hypot(dx, dz);
+
       if (dist > 0.06) {
-        ent.group.position.lerp(ent.targetPos, 1 - Math.exp(-3.6 * dt));
-      } else if (ent.snapshot.status === 'walking_in') {
+        const lerpK = 1 - Math.exp(-3.6 * dt);
+        ent.group.position.x += dx * lerpK;
+        ent.group.position.z += dz * lerpK;
+      } else if (ent.snapshot.status === 'walking_in' && !opts.stepBackForTwins) {
         ent.snapshot.status = 'waiting';
         ent.genericRig?.setWalking(false);
         if (ent.secretRig) {
@@ -262,13 +283,21 @@ export class CustomerQueue {
         }
       }
 
-      if (ent.snapshot.status === 'waiting' && !opts.pausePatience) {
+      if (ent.snapshot.status === 'waiting' && !opts.pausePatience && !opts.stepBackForTwins) {
         const baseDecayPerSec = 100 / ent.snapshot.maxPatience;
-        const rate = BalanceEngine.calculateWithdrawalDecayRate(baseDecayPerSec, opts.companions);
+        const rate = BalanceEngine.calculateWithdrawalDecayRate(baseDecayPerSec, opts.companions, false, {
+          bellRushActive: opts.bellRushActive,
+          gothicLatteBuffActive: opts.gothicLatteBuffActive,
+          withdrawalFrozen: opts.withdrawalFrozen,
+        });
         ent.snapshot.patience = Math.max(0, ent.snapshot.patience - rate * dt);
 
         if (ent.genericRig) {
-          const jitter = ent.snapshot.patience < 35 ? (35 - ent.snapshot.patience) / 35 : 0;
+          const jitter = opts.bellRushActive
+            ? 0.95
+            : ent.snapshot.patience < 35
+              ? (35 - ent.snapshot.patience) / 35
+              : 0;
           ent.genericRig.setWithdrawalJitter(jitter);
         }
 

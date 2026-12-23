@@ -17,8 +17,15 @@ export function disposeMaterialSafe(mat: THREE.Material | THREE.Material[] | nul
   for (const m of list) {
     const rec = m as unknown as Record<string, unknown>;
     for (const key of TEXTURE_KEYS) {
-      const val = rec[key] as { isTexture?: boolean; dispose?: () => void } | undefined;
-      if (val && val.isTexture && typeof val.dispose === 'function') {
+      const val = rec[key] as
+        | { isTexture?: boolean; dispose?: () => void; userData?: { sharedCachedTexture?: boolean } }
+        | undefined;
+      if (
+        val &&
+        val.isTexture &&
+        typeof val.dispose === 'function' &&
+        !val.userData?.sharedCachedTexture
+      ) {
         val.dispose();
       }
     }

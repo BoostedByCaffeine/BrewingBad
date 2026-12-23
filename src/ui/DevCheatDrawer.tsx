@@ -40,7 +40,7 @@ export function DevCheatDrawer({
               <span>The Blue Jar · Dev Lab</span>
             </div>
             <div className="text-[11px] text-[#9CA3AF] mt-0.5 tabular-nums">
-              {snap.rendererBackend} · {snap.fps} FPS
+              {snap.rendererBackend} · {snap.fps} FPS · {snap.settings.graphicsPreset}
             </div>
           </div>
           <button
@@ -64,12 +64,30 @@ export function DevCheatDrawer({
               <button type="button" onClick={() => onDevAction('unlock_companions')} className="py-2 px-2.5 rounded bg-white/8 hover:bg-white/14 text-white font-medium cursor-pointer">All 5 Companions</button>
               <button type="button" onClick={() => onDevAction('jump_stage_1')} className="py-2 px-2.5 rounded bg-[#0B5D34]/60 hover:bg-[#0B5D34] text-white font-medium cursor-pointer">Stage 1: Desert</button>
               <button type="button" onClick={() => onDevAction('jump_stage_2')} className="py-2 px-2.5 rounded bg-[#0B5D34]/60 hover:bg-[#0B5D34] text-white font-medium cursor-pointer">Stage 2: Junkyard</button>
+              <button type="button" onClick={() => onDevAction('jump_stage_3')} className="py-2 px-2.5 rounded bg-[#7C2D12]/70 hover:bg-[#9A3412] text-white font-medium cursor-pointer">Stage 3: S. Valley</button>
+              <button type="button" onClick={() => onDevAction('jump_stage_4')} className="py-2 px-2.5 rounded bg-[#1E3A5F]/80 hover:bg-[#1D4ED8]/70 text-white font-medium cursor-pointer">Stage 4: Superstore</button>
+              <button type="button" onClick={() => onDevAction('unlock_stage_3_4')} className="py-1.5 px-2.5 rounded bg-white/8 hover:bg-white/14 text-[#00E5FF] font-medium cursor-pointer">Unlock Stages 3-4</button>
+              <button type="button" onClick={() => onDevAction('unlock_all_dev')} className="py-1.5 px-2.5 rounded bg-[#0B5D34]/80 border border-[#34D399]/50 hover:bg-[#0B5D34] text-white font-bold cursor-pointer">Unlock All (100%)</button>
+            </div>
+          </div>
+
+          {/* Part 2: DEA Heat, Floorboard Stash, Tio, Jane & Twins */}
+          <div className="space-y-1.5">
+            <div className="font-display font-bold text-[11px] uppercase text-[#F59E0B]">Part 2: Cartel & DEA</div>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button type="button" onClick={() => onDevAction('set_heat', '55')} className="py-1.5 px-2 rounded bg-[#F59E0B]/20 border border-[#F59E0B]/45 hover:bg-[#F59E0B]/35 text-white font-medium cursor-pointer">DEA Heat 55%</button>
+              <button type="button" onClick={() => onDevAction('set_heat', '95')} className="py-1.5 px-2 rounded bg-[#EF4444]/25 border border-[#EF4444]/50 hover:bg-[#EF4444]/40 text-white font-semibold cursor-pointer">DEA Heat 95%</button>
+              <button type="button" onClick={() => onDevAction('spawn_hank')} className="py-2 px-2 rounded bg-[#EF4444]/25 border border-[#EF4444]/45 hover:bg-[#EF4444]/40 text-white font-semibold cursor-pointer">Spawn ASAC Hank</button>
+              <button type="button" onClick={() => onDevAction('toggle_stash')} className="py-2 px-2 rounded bg-[#00E5FF]/20 border border-[#00E5FF]/45 hover:bg-[#00E5FF]/35 text-white font-medium cursor-pointer">Toggle Stash [X]</button>
+              <button type="button" onClick={() => onDevAction('trigger_bell_rush')} className="py-2 px-2 rounded bg-[#F59E0B]/25 border border-[#F59E0B]/45 hover:bg-[#F59E0B]/40 text-white font-semibold cursor-pointer">Tio Bell Rush</button>
+              <button type="button" onClick={() => onDevAction('spawn_jane')} className="py-2 px-2 rounded bg-[#C084FC]/20 border border-[#C084FC]/45 hover:bg-[#C084FC]/35 text-white font-semibold cursor-pointer">Spawn Jane</button>
+              <button type="button" onClick={() => onDevAction('trigger_twins')} className="py-2 px-2 rounded bg-white/12 border border-white/40 hover:bg-white/20 text-white font-bold cursor-pointer col-span-2">Trigger Twins Ambush (Burner Phone)</button>
             </div>
           </div>
 
           {/* Bosses, Street Runners & Studio Easter Eggs */}
           <div className="space-y-1.5">
-            <div className="font-display font-bold text-[11px] uppercase text-[#9CA3AF]">Force Spawn Encounters</div>
+            <div className="font-display font-bold text-[11px] uppercase text-[#9CA3AF]">Part 1 Encounters</div>
             <div className="grid grid-cols-2 gap-1.5">
               <button type="button" onClick={() => onDevAction('spawn_tuco')} className="py-2 px-2.5 rounded bg-[#EF4444]/25 border border-[#EF4444]/40 hover:bg-[#EF4444]/40 text-white font-semibold cursor-pointer">Tuco Taste Test</button>
               <button type="button" onClick={() => onDevAction('spawn_jolz')} className="py-2 px-2.5 rounded bg-[#00E5FF]/20 border border-[#00E5FF]/40 hover:bg-[#00E5FF]/35 text-white font-semibold cursor-pointer">Jolz & Duminiki</button>
@@ -112,8 +130,9 @@ export function DevCheatDrawer({
               >
                 Vignette: {snap.settings.vignetteEnabled ? 'ON' : 'OFF'}
               </button>
-              <button type="button" onClick={() => onDevAction('trigger_victory')} className="py-2 px-2.5 rounded bg-[#F59E0B]/25 border border-[#F59E0B]/50 text-[#FDE68A] font-semibold cursor-pointer">Trigger Victory</button>
-              <button type="button" onClick={() => onDevAction('preview_credits')} className="py-2 px-2.5 rounded bg-white/8 hover:bg-white/14 text-white cursor-pointer">Preview Credits</button>
+              <button type="button" onClick={() => onDevAction('trigger_victory')} className="py-2 px-2.5 rounded bg-[#F59E0B]/25 border border-[#F59E0B]/50 text-[#FDE68A] font-semibold cursor-pointer">Part 1 Victory</button>
+              <button type="button" onClick={() => onDevAction('preview_part2_victory')} className="py-2 px-2.5 rounded bg-[#00E5FF]/20 border border-[#00E5FF]/50 text-[#00E5FF] font-semibold cursor-pointer">Part 2 Victory</button>
+              <button type="button" onClick={() => onDevAction('preview_credits')} className="py-2 px-2.5 rounded bg-white/8 hover:bg-white/14 text-white cursor-pointer col-span-2">Preview Credits</button>
             </div>
           </div>
 

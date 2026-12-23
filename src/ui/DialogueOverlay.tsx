@@ -9,21 +9,37 @@ interface DialogueOverlayProps {
   onSkipTutorial: () => void;
 }
 
-function CharacterPortraitSvg({ portraitId, accentColor }: { portraitId: string; accentColor: string }) {
+function CharacterPortraitSvg({
+  portraitId,
+  accentColor,
+  compact = false,
+}: {
+  portraitId: string;
+  accentColor: string;
+  compact?: boolean;
+}) {
   const iconMap: Record<string, string> = {
     jesse: 'ico-chili-p',
     walter: 'ico-periodic-tile',
     tuco: 'ico-bolt',
+    hank: 'ico-shield-warning',
+    tio: 'ico-bell-ringing',
+    jane: 'ico-sparkle',
+    twins: 'ico-skull',
     pixelilo: 'ico-pixelilo-badge',
     jolz: 'ico-sparkle',
     secret: 'ico-cup',
   };
   return (
     <div
-      className="w-12 h-12 rounded-lg flex items-center justify-center shrink-0 bg-[#12171A] border"
+      className={`${compact ? 'w-9 h-9' : 'w-12 h-12'} rounded-lg flex items-center justify-center shrink-0 bg-[#12171A] border`}
       style={{ borderColor: `${accentColor}88` }}
     >
-      <SvgIcon id={iconMap[portraitId] ?? 'ico-flask'} className="w-6 h-6" style={{ color: accentColor }} />
+      <SvgIcon
+        id={iconMap[portraitId] ?? 'ico-flask'}
+        className={compact ? 'w-4.5 h-4.5' : 'w-6 h-6'}
+        style={{ color: accentColor }}
+      />
     </div>
   );
 }
@@ -31,22 +47,28 @@ function CharacterPortraitSvg({ portraitId, accentColor }: { portraitId: string;
 export function DialogueOverlay({ modeA, modeB, onAdvanceModeA, onSkipTutorial }: DialogueOverlayProps) {
   return (
     <>
-      {/* Mode B: Live Non-Blocking Callout (pointer-events: none, auto-dismisses) */}
+      {/* Mode B: Live Non-Blocking Callout relocated to Top-Center below Threat Strip (keeps center & lower stations 100% clear) */}
       {modeB && !modeA && (
-        <div className="fixed bottom-[134px] left-1/2 -translate-x-1/2 z-30 pointer-events-none max-w-xl w-[92vw]">
+        <div
+          className="fixed top-[68px] left-1/2 -translate-x-1/2 z-30 pointer-events-none max-w-lg w-[88vw]"
+          data-testid="dialogue-mode-b"
+        >
           <div
-            className="hud-panel-solid rounded-xl px-4 py-3 flex items-start gap-3.5"
-            style={{ borderColor: `${modeB.accentColor}70` }}
+            className="hud-panel-solid rounded-xl px-3.5 py-2.5 flex items-center gap-3"
+            style={{ borderColor: `${modeB.accentColor}75` }}
           >
-            <CharacterPortraitSvg portraitId={modeB.portraitId} accentColor={modeB.accentColor} />
+            <CharacterPortraitSvg portraitId={modeB.portraitId} accentColor={modeB.accentColor} compact />
             <div className="min-w-0">
               <div className="flex items-baseline gap-2">
-                <span className="font-display font-bold text-sm text-white">{modeB.speaker}</span>
-                <span className="text-[11px] uppercase tracking-wider font-semibold" style={{ color: modeB.accentColor }}>
+                <span className="font-display font-bold text-xs text-white">{modeB.speaker}</span>
+                <span
+                  className="text-[10px] uppercase tracking-wider font-semibold truncate"
+                  style={{ color: modeB.accentColor }}
+                >
                   {modeB.role}
                 </span>
               </div>
-              <p className="text-sm text-[#F3F4F6] leading-snug mt-0.5">{modeB.text}</p>
+              <p className="text-xs text-[#F3F4F6] leading-snug mt-0.5">{modeB.text}</p>
             </div>
           </div>
         </div>

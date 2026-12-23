@@ -6,6 +6,7 @@ import type {
   CompanionId,
   CupDraft,
   CupEvaluation,
+  DeaTierLabel,
 } from '../types';
 
 export interface CalculateCupContext {
@@ -15,12 +16,92 @@ export interface CalculateCupContext {
   streak: number;
   companions: CompanionId[];
   hypeFrenzyActive: boolean;
+  deaHeat?: number;
+  gothicLatteBuffActive?: boolean;
 }
 
 export class BalanceEngine {
   static getSweetSpotBounds(companions: CompanionId[]): { min: number; max: number } {
     const hasLilo3D = companions.includes('lilo_3d');
     return hasLilo3D ? { min: 91, max: 97 } : { min: 92, max: 96 };
+  }
+
+  static getDeaTierLabel(heat: number): DeaTierLabel {
+    if (heat >= 100) return 'IMPOUND';
+    if (heat >= 75) return 'STAKEOUT';
+    if (heat >= 50) return 'SPOT CHECK';
+    if (heat >= 25) return 'SUV';
+    return 'SAFE';
+  }
+
+  static applyOvernightHeatDecay(heat: number): number {
+    return Math.max(0, Math.round((heat - 8.0) * 10) / 10);
+  }
+
+  /**
+   * Resolves 100% DEA Heat RV Impound:
+   * Seizes 50% of cash (reduced to 25% if Huell is hired in Part 3+) and resets Heat to 40%.
+   */
+  static calculateImpoundResult(cash: number, hasHuell = false): {
+    seizedCash: number;
+    remainingCash: number;
+    resetHeat: number;
+  } {
+    const seizeRate = hasHuell ? 0.25 : 0.5;
+    const seizedCash = Math.round(Math.max(0, cash) * seizeRate);
+    return {
+      seizedCash,
+      remainingCash: Math.max(0, Math.round(cash) - seizedCash),
+      resetHeat: 40,
+    };
+  }
+
+  /**
+   * ASAC Hank Spot Check (25s base, +5s early warning with Junkyard Stray Cat).
+   * Failure when Blue Crysta-Syrup is left EXPOSED fines -$250 cash and -15% Turf.
+   */
+  static getHankSpotCheckDuration(companions: CompanionId[]): number {
+    return companions.includes('junkyard_cat') ? 30 : 25;
+  }
+
+  static calculateHankCheckOutcome(blueSyrupExposed: boolean): {
+    passed: boolean;
+    cashPenalty: number;
+    turfPenalty: number;
+  } {
+    if (!blueSyrupExposed) {
+      return { passed: true, cashPenalty: 0, turfPenalty: 0 };
+    }
+    return { passed: false, cashPenalty: 250, turfPenalty: 15.0 };
+  }
+
+  /**
+   * Salamancafe Twins Dual-Order Sync Validation (5s window):
+   * Both cups must be non-burnt, zero Chili-P, high purity (>= 80%), and served within 5.0s of each other.
+   */
+  static evaluateTwinsDualSync(opts: {
+    firstCupPurity: number;
+    secondCupPurity: number;
+    elapsedBetweenCupsSec: number;
+    hadChiliP: boolean;
+    hadBurnt: boolean;
+  }): {
+    passed: boolean;
+    cashReward: number;
+    turfDelta: number;
+    wipesQueue: boolean;
+  } {
+    const passed =
+      !opts.hadChiliP &&
+      !opts.hadBurnt &&
+      opts.firstCupPurity >= 80 &&
+      opts.secondCupPurity >= 80 &&
+      opts.elapsedBetweenCupsSec <= 5.0;
+
+    if (passed) {
+      return { passed: true, cashReward: 220, turfDelta: 12.0, wipesQueue: false };
+    }
+    return { passed: false, cashReward: 0, turfDelta: -12.0, wipesQueue: true };
   }
 
   static calculateBunsenScore(tempC: number, companions: CompanionId[]): {
@@ -34,7 +115,7 @@ export class BalanceEngine {
     if (tempC < min || tempC > max) {
       return { score: -10, isBurntSludge: false };
     }
-    const halfSpan = (max - min) / 2; // 2 default, 3 with Lilo 3D
+    const halfSpan = (max - min) / 2;
     const dist = Math.abs(tempC - 94);
     const score = 10 - (dist / halfSpan) * 5;
     return { score, isBurntSludge: false };
@@ -45,6 +126,12 @@ export class BalanceEngine {
       if (drops === 2) return 10;
       if (drops === 1) return 5;
       if (drops >= 3) return -15;
+      return 0;
+    }
+    if (reagent === 'ricin_amon') {
+      if (drops === 1) return 8;
+      if (drops === 2) return 4;
+      if (drops >= 3) return -12;
       return 0;
     }
     if (reagent === 'chili_p') {
@@ -104,17 +191,34 @@ export class BalanceEngine {
   static calculateWithdrawalDecayRate(
     baseRate: number,
     companions: CompanionId[],
-    hasChiliP?: boolean
+    hasChiliP?: boolean,
+    opts?: {
+      bellRushActive?: boolean;
+      gothicLatteBuffActive?: boolean;
+      withdrawalFrozen?: boolean;
+    }
   ): number {
+    if (opts?.withdrawalFrozen) return 0;
     let mult = 1.0;
     if (companions.includes('cartel_tortoise')) mult -= 0.15;
     if (companions.includes('pixelilo')) mult -= 0.10;
+    if (opts?.gothicLatteBuffActive) mult -= 0.25;
     if (hasChiliP) mult *= 0.85;
-    return Math.max(0.25, baseRate * mult);
+    if (opts?.bellRushActive) mult *= 2.0;
+    return Math.max(0.2, baseRate * mult);
   }
 
   static calculateCup(ctx: CalculateCupContext): CupEvaluation {
-    const { cup, customer, stageId, streak, companions, hypeFrenzyActive } = ctx;
+    const {
+      cup,
+      customer,
+      stageId,
+      streak,
+      companions,
+      hypeFrenzyActive,
+      deaHeat = 0,
+      gothicLatteBuffActive = false,
+    } = ctx;
     const beanSpec = cup.bean ? getIngredientById(cup.bean) : null;
     const waterSpec = cup.water ? getIngredientById(cup.water) : null;
 
@@ -134,6 +238,7 @@ export class BalanceEngine {
     purity = Math.round(purity * 10) / 10;
 
     const isBlueCrema = cup.reagent === 'blue_syrup' && cup.reagentDrops > 0 && !isBurntSludge;
+    const isRicinAmon = cup.reagent === 'ricin_amon' && cup.reagentDrops > 0 && !isBurntSludge;
     const isPerfect99 = purity >= 99.0 && !isBurntSludge;
     const payoutMultiplier = BalanceEngine.calculatePayoutMultiplier(purity);
 
@@ -156,7 +261,6 @@ export class BalanceEngine {
         matchedOrder = false;
       }
       if (recipeSpec.requiresReagent === 'chili_p' && cup.reagent !== 'chili_p') {
-        // Soft mismatch unless completely burnt
         matchedOrder = purity >= 55;
       }
     }
@@ -173,6 +277,13 @@ export class BalanceEngine {
       if (companions.includes('pixelilo') && !isBlueCrema) {
         tipBonus += Math.round(basePayout * 0.1);
       }
+      if (gothicLatteBuffActive) {
+        tipBonus = Math.round(tipBonus * 1.35);
+      }
+      // DEA Unmarked SUV tier (25-49%+) trims tips by 10%
+      if (deaHeat >= 25) {
+        tipBonus = Math.round(tipBonus * 0.9);
+      }
       if (hypeFrenzyActive) {
         tipBonus *= 2;
       }
@@ -181,7 +292,6 @@ export class BalanceEngine {
       }
     }
 
-    // Edibles bonus
     let edibleBonus = 0;
     if (cup.edible === 'crustless_sandwich') {
       edibleBonus = 8;
@@ -215,6 +325,7 @@ export class BalanceEngine {
     else if (tucoPass) gradeLabel = 'TIGHT! TIGHT! TIGHT!';
     else if (isBurntSludge) gradeLabel = 'BROWN SLUDGE';
     else if (isPerfect99) gradeLabel = '99.1% PURE BLUE';
+    else if (isRicinAmon) gradeLabel = 'RICIN-AMON CORTADO';
     else if (purity >= 90) gradeLabel = 'LAB GRADE';
     else if (purity >= 75) gradeLabel = 'HIGH GRADE';
     else if (cup.reagent === 'chili_p') gradeLabel = 'CHILI-P STREET';
@@ -234,6 +345,7 @@ export class BalanceEngine {
       tucoPass,
       matchedOrder,
       gradeLabel,
+      freezesWithdrawal: isRicinAmon,
     };
   }
 }

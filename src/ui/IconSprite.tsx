@@ -185,6 +185,24 @@ export function IconSpriteSheet() {
         <symbol id="ico-check" viewBox="0 0 24 24">
           <polyline points="5,13 10,18 19,6" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
         </symbol>
+
+        {/* Part 2: DEA Shield Warning, Tio Brass Bell, Burner Flip Phone */}
+        <symbol id="ico-shield-warning" viewBox="0 0 24 24">
+          <path d="M12 3l8 3.2v5.6c0 4.7-3.3 8.1-8 9.7-4.7-1.6-8-5-8-9.7V6.2L12 3z" fill="currentColor" fillOpacity="0.22" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" />
+          <line x1="12" y1="8.5" x2="12" y2="13.2" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+          <circle cx="12" cy="16.4" r="1.1" fill="currentColor" />
+        </symbol>
+
+        <symbol id="ico-bell-ringing" viewBox="0 0 24 24">
+          <path d="M6 15.5V11a6 6 0 0 1 12 0v4.5l1.6 2H4.4l1.6-2z" fill="currentColor" fillOpacity="0.22" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" />
+          <path d="M9.5 18a2.5 2.5 0 0 0 5 0" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+          <path d="M4.2 6.8A8.5 8.5 0 0 1 7.2 4M19.8 6.8A8.5 8.5 0 0 0 16.8 4" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
+        </symbol>
+
+        <symbol id="ico-phone-incoming" viewBox="0 0 24 24">
+          <path d="M5.5 4.8h4l1.4 4.2-2.2 1.6a11.5 11.5 0 0 0 4.7 4.7l1.6-2.2 4.2 1.4v4a2 2 0 0 1-2.1 2C9.6 20 4 14.4 4 7a2 2 0 0 1 1.5-2.2z" fill="currentColor" fillOpacity="0.22" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" />
+          <path d="M14.5 5.5A4.5 4.5 0 0 1 18.5 9.5M14.5 2.8A7.2 7.2 0 0 1 21.2 9.5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+        </symbol>
       </defs>
     </svg>
   );

@@ -8,11 +8,12 @@ interface PantryDrawerProps {
   snap: GameSnapshot;
   onClose: () => void;
   onRestock: (id: keyof PantryInventory) => void;
+  onToggleFloorboardStash: () => void;
 }
 
 type PantryTab = 'beans_dairy' | 'reagents' | 'edibles' | 'companions';
 
-export function PantryDrawer({ open, snap, onClose, onRestock }: PantryDrawerProps) {
+export function PantryDrawer({ open, snap, onClose, onRestock, onToggleFloorboardStash }: PantryDrawerProps) {
   const [tab, setTab] = useState<PantryTab>('beans_dairy');
   if (!open) return null;
 
@@ -135,11 +136,12 @@ export function PantryDrawer({ open, snap, onClose, onRestock }: PantryDrawerPro
             </>
           ) : (
             filtered.map((item) => {
-              const futurePart = item.unlockPart > 1;
+              const futurePart = item.unlockPart > 2;
               const unlocked = !futurePart && snap.unlockedItems.includes(item.id);
               const invKey = item.id as keyof PantryInventory;
               const stock = unlocked ? snap.inventory[invKey] ?? 0 : 0;
               const isLow = unlocked && stock <= 3;
+              const isBlueSyrup = item.id === 'blue_syrup';
 
               return (
                 <div
@@ -156,12 +158,31 @@ export function PantryDrawer({ open, snap, onClose, onRestock }: PantryDrawerPro
                     <div className="flex items-center gap-2">
                       <SvgIcon id={item.iconId} className="w-4 h-4 shrink-0" style={{ color: item.accentColor }} />
                       <div>
-                        <div className="text-xs font-display font-bold text-white">{item.name}</div>
+                        <div className="text-xs font-display font-bold text-white flex items-center gap-1.5">
+                          <span>{item.name}</span>
+                          {item.contraband && !futurePart && (
+                            <span
+                              className={`text-[9px] font-display font-extrabold uppercase tracking-wider ${
+                                isBlueSyrup
+                                  ? snap.blueSyrupStashed
+                                    ? 'text-[#10B981]'
+                                    : 'text-[#EF4444]'
+                                  : 'text-[#F59E0B]'
+                              }`}
+                            >
+                              {isBlueSyrup
+                                ? snap.blueSyrupStashed
+                                  ? 'STASHED'
+                                  : 'EXPOSED'
+                                : 'CONTRABAND'}
+                            </span>
+                          )}
+                        </div>
                         <div className="text-[10px] text-[#9CA3AF]">
                           {futurePart
                             ? `Coming in Part ${item.unlockPart}`
                             : item.contraband
-                              ? 'Contraband (Part 2 Stash)'
+                              ? `Contraband · +${item.heatDelta} DEA Heat/cup`
                               : `Purity Base +${item.purityBase}% · Cap ${item.purityCap}%`}
                         </div>
                       </div>
@@ -178,7 +199,21 @@ export function PantryDrawer({ open, snap, onClose, onRestock }: PantryDrawerPro
                   <p className="text-[11px] text-[#D1D5DB] mt-1.5 leading-snug">{item.description}</p>
 
                   {!futurePart && (
-                    <div className="mt-2.5 flex items-center justify-end">
+                    <div className="mt-2.5 flex items-center justify-end gap-2">
+                      {unlocked && isBlueSyrup && (
+                        <button
+                          type="button"
+                          onClick={onToggleFloorboardStash}
+                          className={`px-2.5 py-1.5 rounded-md border text-[11px] font-display font-bold cursor-pointer flex items-center gap-1 ${
+                            snap.blueSyrupStashed
+                              ? 'border-[#10B981]/60 text-[#34D399] hover:bg-white/10'
+                              : 'border-[#EF4444]/60 text-[#FCA5A5] hover:bg-[#EF4444]/15'
+                          }`}
+                        >
+                          <SvgIcon id="ico-floorboard-hatch" className="w-3.5 h-3.5" />
+                          <span>{snap.blueSyrupStashed ? 'Unstash [X]' : 'Stash [X]'}</span>
+                        </button>
+                      )}
                       {unlocked ? (
                         <button
                           type="button"

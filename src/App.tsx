@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { GameEngine } from './game/GameEngine';
+import { isSecretUnlockCodeMatch } from './game/core/devSecretUnlock';
 import { SaveManager } from './game/core/SaveManager';
 import type {
   FloatingTagEvent,
@@ -43,6 +44,8 @@ export default function App() {
   const snapRef = useRef<GameSnapshot | null>(null);
   snapRef.current = snap;
   const cheatBufferRef = useRef('');
+  const secretUnlockBufRef = useRef('');
+  const secretUnlockTsRef = useRef(0);
 
   const openModal = useCallback((modal: ActiveModal) => {
     setActiveModal(modal);
@@ -106,12 +109,28 @@ export default function App() {
       if (!engine || !curSnap) return;
 
       // Secret "HEISENBREW" cheat buffer to open Blue Jar Dev Drawer
-      if (e.key.length === 1 && /[a-zA-Z]/.test(e.key)) {
-        cheatBufferRef.current = (cheatBufferRef.current + e.key.toUpperCase()).slice(-10);
-        if (cheatBufferRef.current === 'HEISENBREW') {
-          cheatBufferRef.current = '';
-          openModal('dev');
-          return;
+      if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (/[a-zA-Z]/.test(e.key)) {
+          cheatBufferRef.current = (cheatBufferRef.current + e.key.toUpperCase()).slice(-10);
+          if (cheatBufferRef.current === 'HEISENBREW') {
+            cheatBufferRef.current = '';
+            openModal('dev');
+            return;
+          }
+        }
+        // Concealed salted SHA-256 dev full-unlock check (works on Title, Playing, or Paused; 4s idle reset)
+        if (/[a-zA-Z0-9]/.test(e.key)) {
+          const now = performance.now();
+          if (now - secretUnlockTsRef.current > 4000) {
+            secretUnlockBufRef.current = '';
+          }
+          secretUnlockTsRef.current = now;
+          secretUnlockBufRef.current = (secretUnlockBufRef.current + e.key.toUpperCase()).slice(-10);
+          if (isSecretUnlockCodeMatch(secretUnlockBufRef.current)) {
+            secretUnlockBufRef.current = '';
+            engine.devAction('unlock_all_dev');
+            return;
+          }
         }
       }
 
@@ -159,7 +178,13 @@ export default function App() {
         openModal(activeModalRef.current === 'shop' ? 'none' : 'shop');
       } else if (activeModalRef.current === 'none') {
         if (lower === 'c') engine.toggleCabPeek();
-        else if (lower === 'e') {
+        else if (lower === 'x') {
+          e.preventDefault();
+          engine.toggleFloorboardStash();
+        } else if (lower === 'b') {
+          e.preventDefault();
+          engine.answerBurnerPhone();
+        } else if (lower === 'e') {
           e.preventDefault();
           engine.executeSmartNextStep();
         } else if (lower === 'q') {
@@ -240,6 +265,10 @@ export default function App() {
             onCycleStereo={(next: StereoStationId) => engineRef.current?.setStereoStation(next)}
             onToggleJesseAutoPrep={() => engineRef.current?.toggleJesseAutoPrep()}
             onToggleCabPeek={() => engineRef.current?.toggleCabPeek()}
+            onToggleFloorboardStash={() => engineRef.current?.toggleFloorboardStash()}
+            onAnswerBurnerPhone={() => engineRef.current?.answerBurnerPhone()}
+            onApplyLowPreset={() => engineRef.current?.applyLowPresetFromWatchdog()}
+            onDismissLowFps={() => engineRef.current?.dismissLowFpsWarning()}
           />
 
           <RecipeWindshield open={recipesOpen} onClose={() => setRecipesOpen(false)} />
@@ -260,6 +289,7 @@ export default function App() {
             snap={snap}
             onClose={closeModal}
             onRestock={(id: keyof PantryInventory) => engineRef.current?.restockIngredient(id)}
+            onToggleFloorboardStash={() => engineRef.current?.toggleFloorboardStash()}
           />
 
           <TurfMapModal

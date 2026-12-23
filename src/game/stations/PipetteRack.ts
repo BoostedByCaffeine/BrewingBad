@@ -8,6 +8,8 @@ export class PipetteRack {
   public readonly pipetteGroup = new THREE.Group();
   private milkGlowRing: THREE.Mesh;
   private pipetteGlowRing: THREE.Mesh;
+  private blueSyrupBottleGroup = new THREE.Group();
+  private ricinAmonBottleGroup = new THREE.Group();
   private steamWandPulse = 0;
   private dropPulse = 0;
 
@@ -31,11 +33,14 @@ export class PipetteRack {
     const railL = new THREE.Mesh(new THREE.CylinderGeometry(0.005, 0.005, 0.22, 6), chromeMat);
     railL.rotation.x = Math.PI / 2;
     railL.position.set(-0.11, 0.395, 0);
+    railL.userData.lodTier = 'high';
     const railR = railL.clone();
     railR.position.x = 0.11;
+    railR.userData.lodTier = 'high';
     const railBack = new THREE.Mesh(new THREE.CylinderGeometry(0.005, 0.005, 0.22, 6), chromeMat);
     railBack.rotation.z = Math.PI / 2;
     railBack.position.set(0, 0.395, -0.11);
+    railBack.userData.lodTier = 'high';
 
     // Front steam pressure gauge & rotary valve knob
     const pressureBezel = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.018, 16), brassMat);
@@ -136,19 +141,19 @@ export class PipetteRack {
       milkHit
     );
 
-    // 2. Walnut Chemistry Pipette Rack (Right counter: Chili-P Shaker + Emissive TSL Blue Crysta-Syrup Vial)
+    // 2. Walnut Chemistry Pipette Rack (Right counter: Chili-P Shaker + Emissive Blue Crysta-Syrup + Amber Ricin-amon Dust)
     this.pipetteGroup.position.set(0.88, 1.185, -1.04);
     this.pipetteGroup.rotation.y = -Math.PI / 2;
 
     const rackWood = createWoodPBRMaterial({ baseHex: '#6F492A', grainHex: '#3B2312', plankCount: 4, roughness: 0.72 });
-    const basePlank = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.028, 0.14), rackWood);
+    const basePlank = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.028, 0.14), rackWood);
     basePlank.position.y = 0.014;
-    const topRail = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.022, 0.1), rackWood);
+    const topRail = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.022, 0.1), rackWood);
     topRail.position.y = 0.145;
     const postL = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.155, 0.065), rackWood);
-    postL.position.set(-0.2, 0.078, 0);
+    postL.position.set(-0.21, 0.078, 0);
     const postR = postL.clone();
-    postR.position.x = 0.2;
+    postR.position.x = 0.21;
     this.pipetteGroup.add(basePlank, topRail, postL, postR);
 
     // Chili-P Red Spice Shaker with ribbed glass & perforated chrome cap
@@ -161,16 +166,16 @@ export class PipetteRack {
         roughness: 0.42,
       })
     );
-    chiliGlass.position.set(-0.11, 0.1, 0);
+    chiliGlass.position.set(-0.125, 0.1, 0);
     const chiliCap = new THREE.Mesh(new THREE.CylinderGeometry(0.033, 0.033, 0.032, 14), chromeMat);
-    chiliCap.position.set(-0.11, 0.195, 0);
+    chiliCap.position.set(-0.125, 0.195, 0);
     const chiliLabel = new THREE.Mesh(
       new THREE.CylinderGeometry(0.0345, 0.0355, 0.055, 14),
       new THREE.MeshStandardMaterial({ color: 0xf4ebd0, roughness: 0.78 })
     );
-    chiliLabel.position.set(-0.11, 0.095, 0);
+    chiliLabel.position.set(-0.125, 0.095, 0);
 
-    // TSL Emissive Blue Crysta-Syrup Reagent Bottle + Dropper Bulb
+    // TSL Emissive Blue Crysta-Syrup Reagent Bottle + Dropper Bulb (stashable under floorboards!)
     const blueSyrupMat = new THREE.MeshPhysicalNodeMaterial({ roughness: 0.1, clearcoat: 1.0 });
     const swirl = oscSine(time.mul(3.4).add(positionLocal.y.mul(28.0)));
     const cyanColor = mix(color(0x0088cc), color(0x00e5ff), swirl);
@@ -178,21 +183,40 @@ export class PipetteRack {
     blueSyrupMat.emissiveNode = cyanColor.mul(float(2.4));
 
     const blueVial = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.037, 0.17, 16), blueSyrupMat);
-    blueVial.position.set(0.01, 0.105, 0);
+    blueVial.position.set(-0.015, 0.105, 0);
     const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.022, 12), darkMat);
-    collar.position.set(0.01, 0.196, 0);
+    collar.position.set(-0.015, 0.196, 0);
     const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.022, 12, 10), darkMat);
     bulb.scale.set(0.9, 1.35, 0.9);
-    bulb.position.set(0.01, 0.224, 0);
+    bulb.position.set(-0.015, 0.224, 0);
+    this.blueSyrupBottleGroup.add(blueVial, collar, bulb);
 
-    // Extra borosilicate test tubes with rubber stoppers
+    // Amber Ricin-amon Dust Contraband Apothecary Bottle (Part 2 Stage 3)
+    const ricinMat = new THREE.MeshStandardMaterial({
+      color: 0xd97706,
+      emissive: 0x92400e,
+      emissiveIntensity: 0.72,
+      roughness: 0.34,
+    });
+    const ricinJar = new THREE.Mesh(new THREE.CylinderGeometry(0.031, 0.034, 0.155, 14), ricinMat);
+    ricinJar.position.set(0.09, 0.098, 0);
+    const ricinStopper = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.02, 0.03, 10), brassMat);
+    ricinStopper.position.set(0.09, 0.188, 0);
+    const ricinBand = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.0335, 0.034, 0.044, 14),
+      new THREE.MeshStandardMaterial({ color: 0x1e1915, roughness: 0.72 })
+    );
+    ricinBand.position.set(0.09, 0.096, 0);
+    this.ricinAmonBottleGroup.add(ricinJar, ricinStopper, ricinBand);
+
+    // Extra borosilicate test tube with rubber stopper (trimmed on MEDIUM/LOW via lodTier)
     const tubeGlass = new THREE.MeshPhysicalMaterial({ color: 0x80f0ff, transparent: true, opacity: 0.5, roughness: 0.08 });
-    const labTube1 = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.017, 0.19, 12), tubeGlass);
-    labTube1.position.set(0.11, 0.12, 0);
-    const cork1 = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.013, 0.024, 10), rackWood);
-    cork1.position.set(0.11, 0.22, 0);
-    const labTube2 = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.17, 12), tubeGlass);
-    labTube2.position.set(0.16, 0.11, 0);
+    const labTube1 = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.18, 10), tubeGlass);
+    labTube1.position.set(0.17, 0.115, 0);
+    labTube1.userData.lodTier = 'high';
+    const cork1 = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.012, 0.022, 8), rackWood);
+    cork1.position.set(0.17, 0.21, 0);
+    cork1.userData.lodTier = 'high';
 
     this.pipetteGlowRing = new THREE.Mesh(
       new THREE.RingGeometry(0.16, 0.21, 24),
@@ -208,7 +232,7 @@ export class PipetteRack {
     this.pipetteGlowRing.visible = false;
 
     const pipHit = new THREE.Mesh(
-      new THREE.BoxGeometry(0.52, 0.36, 0.34),
+      new THREE.BoxGeometry(0.54, 0.36, 0.34),
       new THREE.MeshBasicMaterial({ visible: false })
     );
     pipHit.position.y = 0.15;
@@ -216,12 +240,10 @@ export class PipetteRack {
       chiliGlass,
       chiliCap,
       chiliLabel,
-      blueVial,
-      collar,
-      bulb,
+      this.blueSyrupBottleGroup,
+      this.ricinAmonBottleGroup,
       labTube1,
       cork1,
-      labTube2,
       this.pipetteGlowRing,
       pipHit
     );
@@ -241,6 +263,14 @@ export class PipetteRack {
 
   setPipetteHighlight(active: boolean): void {
     this.pipetteGlowRing.visible = active;
+  }
+
+  setBlueSyrupStashed(stashed: boolean): void {
+    this.blueSyrupBottleGroup.visible = !stashed;
+  }
+
+  setRicinAmonVisible(visible: boolean): void {
+    this.ricinAmonBottleGroup.visible = visible;
   }
 
   update(dt: number, elapsed: number): void {

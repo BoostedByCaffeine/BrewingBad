@@ -4,6 +4,7 @@ import { EventDirector } from './core/EventDirector';
 import { FPSMonitor, GRAPHICS_PRESETS } from './core/GraphicsConfig';
 import { RaycastController } from './core/RaycastController';
 import { SaveManager } from './core/SaveManager';
+import { applyDevFullUnlock } from './core/devSecretUnlock';
 import { setProceduralDetailPreset } from './core/ProceduralPBRFactory';
 import { getIngredientById } from './data/ingredients';
 import { getRecipeById } from './data/recipes';
@@ -15,6 +16,8 @@ import { TutorialManager } from './systems/TutorialManager';
 import { WorldComposer } from './scene/WorldComposer';
 import { Stage1Desert } from './scene/backdrops/Stage1Desert';
 import { Stage2Junkyard } from './scene/backdrops/Stage2Junkyard';
+import { Stage3SouthValley } from './scene/backdrops/Stage3SouthValley';
+import { Stage4ParkingLot } from './scene/backdrops/Stage4ParkingLot';
 import { RVInterior } from './scene/RVInterior';
 import { LabComputeParticles } from './scene/LabComputeParticles';
 import { DesertCompanions } from './scene/DesertCompanions';
@@ -23,15 +26,27 @@ import { GrinderStation } from './stations/GrinderStation';
 import { BunsenBoiler } from './stations/BunsenBoiler';
 import { PipetteRack } from './stations/PipetteRack';
 import { EdiblesStation } from './stations/EdiblesStation';
+import { FloorboardStash } from './stations/FloorboardStash';
+import { BurnerPhone } from './stations/BurnerPhone';
+import { DEAInspectionManager } from './systems/DEAInspectionManager';
 import { createWalterFirstPersonRig, type WalterFirstPersonRig } from './assets/characters/walterRoast';
 import { createJesseDrinkmanRig, type JesseDrinkmanRig } from './assets/characters/jesseDrinkman';
 import { createKrazyBakeRig, type KrazyBakeRig } from './assets/characters/krazyBake';
 import { createGoldLowriderRig, type GoldLowriderRig } from './assets/characters/tucoSalamancafe';
+import {
+  createJaneMargolatteRig,
+  createSalamancafeTwinsRig,
+  createTioSalamancafeRig,
+  type JaneRig,
+  type SalamancafeTwinsRig,
+  type TioRig,
+} from './assets/characters/part2Cast';
 import { CustomerQueue } from './ai/CustomerQueue';
 import { JessePartnerController } from './ai/JessePartnerController';
 import { RivalShopTraffic } from './ai/RivalShopTraffic';
 import { StreetRunners } from './ai/StreetRunners';
 import { AudioEngine } from './audio/AudioEngine';
+import { triggerHaptic } from './audio/SFXSynth';
 import { RVFreeRoamController } from './core/RVFreeRoamController';
 import { resolveBubbleOverlaps } from '../ui/bubbleLayout';
 import type {
@@ -54,6 +69,7 @@ import type {
   StationId,
   StereoStationId,
   StreetRunnerId,
+  ThreatBannerSnapshot,
   WaterId,
 } from './types';
 
@@ -95,11 +111,17 @@ export class GameEngine {
   private bunsen: BunsenBoiler;
   private pipette: PipetteRack;
   private edibles: EdiblesStation;
+  private floorboardStash: FloorboardStash;
+  private burnerPhone: BurnerPhone;
+  private deaManager: DEAInspectionManager;
   private walterRig: WalterFirstPersonRig;
   private jesseRig: JesseDrinkmanRig;
   private jesseController: JessePartnerController;
   private krazyRig: KrazyBakeRig;
   private lowriderRig: GoldLowriderRig;
+  private tioRig: TioRig;
+  private janeRig: JaneRig;
+  private twinsRig: SalamancafeTwinsRig;
   private companions3D: DesertCompanions;
   private secretCats: SecretCats;
   private customerQueue: CustomerQueue;
@@ -134,6 +156,9 @@ export class GameEngine {
   private shiftCashEarned = 0;
   private shiftTipEarned = 0;
   private shiftTurfStart = 0;
+  private shiftHeatStart = 0;
+  private shiftRvImpounded = false;
+  private shiftImpoundSeizedCash = 0;
   private shiftTimeLeft = 180;
   private readonly shiftCupQuota = 10;
 
@@ -142,6 +167,29 @@ export class GameEngine {
   private tucoBanner: string | null = null;
   private desertSproutActive = false;
   private desertSproutTimer = 42;
+
+  // Part 2 Encounter & Contraband State
+  private blueSyrupStashed = false;
+  private bellRushRemaining = 0;
+  private bellRushTimer = 45;
+  private janeVisitRemaining = 0;
+  private janeTriggeredThisShift = false;
+  private janeTimer = 52;
+  private gothicLatteCupsLeft = 0;
+  private jesseSlowedByJane = false;
+  private withdrawalFrozenRemaining = 0;
+  private deaCheckTimer = 48;
+  private burnerPhoneTimer = 46;
+  private burnerPhoneCountdown = 0;
+  private burnerPhoneAnswered = false;
+  private twinsTriggersThisShift = 0;
+  private twinsPhase: 'hidden' | 'approaching' | 'waiting' | 'axe_slam' | 'departing' = 'hidden';
+  private twinsPhaseTimer = 0;
+  private twinsCupsServed = 0;
+  private twinsSyncRemaining = 0;
+  private twinsFirstCupPurity = 0;
+  private twinsFirstCupHadChili = false;
+  private twinsWaitPatience = 0;
 
   private hoveredStation: StationId | null = null;
   private hoveredLabel: string | null = null;
@@ -171,11 +219,14 @@ export class GameEngine {
 
   // Reusable scratch vectors (Zero GC inside render loop)
   private readonly _projVec = new THREE.Vector3();
+  private readonly _projVec2 = new THREE.Vector3();
   private readonly _camForward = new THREE.Vector3();
   private readonly _toTarget = new THREE.Vector3();
   private readonly _camTargetPos = new THREE.Vector3();
   private readonly _camTargetLook = new THREE.Vector3();
   private readonly _windowAnchor = new THREE.Vector3(1.22, 1.56, -0.05);
+  private readonly _projResult = { x: 0, y: 0, visible: false };
+  private readonly _bubbleBuffer: ProjectedBubble[] = [];
 
   private resizeObserver: ResizeObserver | null = null;
   private visibilityHandler: () => void;
@@ -207,12 +258,16 @@ export class GameEngine {
     this.bunsen = new BunsenBoiler();
     this.pipette = new PipetteRack();
     this.edibles = new EdiblesStation();
+    this.floorboardStash = new FloorboardStash();
+    this.burnerPhone = new BurnerPhone();
     this.rv.group.add(
       this.grinder.group,
       this.bunsen.group,
       this.pipette.milkGroup,
       this.pipette.pipetteGroup,
-      this.edibles.group
+      this.edibles.group,
+      this.floorboardStash.group,
+      this.burnerPhone.group
     );
 
     // Walter FPS arms attached to camera (hidden on Title/Credits orbit)
@@ -250,6 +305,20 @@ export class GameEngine {
     this.lowriderRig.group.rotation.y = -0.62;
     this.lowriderRig.group.visible = false;
     this.scene.add(this.lowriderRig.group);
+
+    // Part 2 Cast & DEA Inspection System
+    this.deaManager = new DEAInspectionManager();
+    this.tioRig = createTioSalamancafeRig();
+    this.tioRig.group.position.set(9.45, 0.16, -0.35);
+    this.tioRig.group.rotation.y = -Math.PI / 2;
+    this.tioRig.group.visible = false;
+
+    this.janeRig = createJaneMargolatteRig();
+    this.janeRig.group.position.set(2.55, 0, 1.15);
+    this.janeRig.group.rotation.y = -Math.PI / 2;
+
+    this.twinsRig = createSalamancafeTwinsRig();
+    this.scene.add(this.deaManager.group, this.tioRig.group, this.janeRig.group, this.twinsRig.group);
 
     // Unlockable Desert Companions & Secret Cats
     this.companions3D = new DesertCompanions();
@@ -316,10 +385,18 @@ export class GameEngine {
     });
     this.scene.add(this.customerQueue.group, this.streetRunners.group, this.rivalTraffic.group);
 
-    // EventDirector interrupt hook
+    // EventDirector interrupt hook (Stages 2-4)
     this.eventDirector.setTriggerHandler((ev) => {
       if (ev.type === 'TUCO_TASTE_TEST') {
         this.executeTucoCutIn();
+      } else if (ev.type === 'BELL_RUSH') {
+        this.executeBellRush();
+      } else if (ev.type === 'JANE_VISIT') {
+        this.executeJaneVisit();
+      } else if (ev.type === 'DEA_SPOT_CHECK') {
+        this.executeDeaSpotCheck();
+      } else if (ev.type === 'BURNER_PHONE' || ev.type === 'TWINS_AMBUSH') {
+        this.executeBurnerPhoneWarning();
       }
     });
 
@@ -447,9 +524,23 @@ export class GameEngine {
       object: this.rv.stereoGroup,
       onClick: () => this.cycleStereoFromProp(),
     });
+    this.raycaster.registerTarget({
+      id: 'floorboard_stash',
+      label: 'Floorboard Contraband Hatch [X]',
+      object: this.floorboardStash.group,
+      onClick: () => this.toggleFloorboardStash(),
+    });
+    this.raycaster.registerTarget({
+      id: 'burner_phone',
+      label: 'RV Burner Flip-Phone [B]',
+      object: this.burnerPhone.group,
+      onClick: () => this.answerBurnerPhone(),
+    });
 
     this.freeRoam.attach(this.canvas, () => this.phase === 'playing' && !this.modalPauseLock && !this.dialogueModeA);
 
+    document.body.classList.toggle('gfx-low', this.save.settings.graphicsPreset === 'LOW');
+    this.rendererBundle.applyPreset(this.save.settings.graphicsPreset, this.worldComposer.getSunLight());
     this.syncStageWorld(this.save.currentStage);
     this.syncVisualUnlocks();
     this.syncAudioSettings();
@@ -481,29 +572,47 @@ export class GameEngine {
   }
 
   private syncStageWorld(stageId: number): void {
-    const clampedStage = stageId === 2 ? 2 : 1;
+    const clampedStage = Math.max(1, Math.min(4, stageId));
     this.save.currentStage = clampedStage;
     this.eventDirector.setStage(clampedStage);
-    this.worldComposer.setClutterScale(GRAPHICS_PRESETS[this.save.settings.graphicsPreset].clutterScale);
-    this.worldComposer.setShadowMapSize(GRAPHICS_PRESETS[this.save.settings.graphicsPreset].shadowMapSize);
+    const preset = this.save.settings.graphicsPreset;
+    this.worldComposer.setClutterScale(GRAPHICS_PRESETS[preset].clutterScale);
+    this.worldComposer.setShadowMapSize(GRAPHICS_PRESETS[preset].shadowMapSize);
+
+    this.krazyRig.group.visible = false;
+    this.lowriderRig.group.visible = false;
+    this.tioRig.group.visible = false;
+    this.janeRig.setActive(false);
+    this.twinsRig.setFormationState('hidden');
+    this.burnerPhone.setVisible(clampedStage >= 4);
 
     if (clampedStage === 1) {
       this.worldComposer.mountBackdrop(new Stage1Desert());
       this.krazyRig.group.visible = true;
       this.krazyRig.setTurfPercent(this.save.turfByStage[1] ?? 0);
-      this.lowriderRig.group.visible = false;
       this.rivalTraffic.resetForStage(1, true);
-    } else {
+    } else if (clampedStage === 2) {
       this.worldComposer.mountBackdrop(new Stage2Junkyard());
-      this.krazyRig.group.visible = false;
       this.lowriderRig.group.visible = true;
       this.lowriderRig.setHydraulicPulse(true, this.audio.getStationBpm());
       this.rivalTraffic.resetForStage(2, false);
+    } else if (clampedStage === 3) {
+      this.worldComposer.mountBackdrop(new Stage3SouthValley());
+      this.tioRig.group.visible = true;
+      this.rivalTraffic.resetForStage(3, false);
+    } else {
+      this.worldComposer.mountBackdrop(new Stage4ParkingLot());
+      this.rivalTraffic.resetForStage(4, false);
     }
+
+    this.deaManager.setHeatLevel(this.save.deaHeat, clampedStage);
+    this.rendererBundle?.pruneShadowCasters(this.scene, preset);
   }
 
   private syncVisualUnlocks(): void {
     this.edibles.setSandwichesUnlocked(this.save.unlockedItems.includes('crustless_sandwich'));
+    this.pipette.setRicinAmonVisible(this.save.unlockedItems.includes('ricin_amon'));
+    this.pipette.setBlueSyrupStashed(this.blueSyrupStashed);
     this.companions3D.syncUnlocked(this.save.companions);
     this.secretCats.syncUnlocked(this.save.companions);
 
@@ -554,15 +663,15 @@ export class GameEngine {
       this.showModeADialogue(firstStep.dialogue);
       this.jesseRig.setTutorialCue(true, true);
     } else {
-      this.showModeBCallout(
-        'Jesse Drinkman',
-        'Brewing Partner',
-        'jesse',
-        '#F59E0B',
-        this.save.currentStage === 2
-          ? "Welcome to The Junkyard. Watch out for Tuco — NO Chili-P in his cup, ever!"
-          : "Generators hummin', Bunsen's hot. Let's move some coffee, Mr. Roast!"
-      );
+      const stageIntro =
+        this.save.currentStage === 4
+          ? 'Superstore lot is wide open. Keep an eye on the Burner Phone — if the Twins show, serve TWO identical high-purity cups within 5 seconds!'
+          : this.save.currentStage === 3
+            ? "South Valley dusk shift! Watch Tio's brass bell rushes, watch DEA Heat, and tap [X] to stash Blue Syrup under the floorboard if Hank pulls up."
+            : this.save.currentStage === 2
+              ? "Welcome to The Junkyard. Watch out for Tuco — NO Chili-P in his cup, ever!"
+              : "Generators hummin', Bunsen's hot. Let's move some coffee, Mr. Roast!";
+      this.showModeBCallout('Jesse Drinkman', 'Brewing Partner', 'jesse', '#F59E0B', stageIntro);
     }
     this.emitSnapshot();
   }
@@ -581,10 +690,38 @@ export class GameEngine {
     this.shiftCashEarned = 0;
     this.shiftTipEarned = 0;
     this.shiftTurfStart = this.save.turfByStage[this.save.currentStage] ?? 0;
+    this.shiftHeatStart = this.save.deaHeat;
+    this.shiftRvImpounded = false;
+    this.shiftImpoundSeizedCash = 0;
     this.shiftTimeLeft = 180;
     this.tucoTriggersThisShift = 0;
     this.tucoTimer = 28;
     this.tucoBanner = null;
+    this.bellRushRemaining = 0;
+    this.bellRushTimer = 38;
+    this.janeVisitRemaining = 0;
+    this.janeTriggeredThisShift = false;
+    this.janeTimer = 46;
+    this.gothicLatteCupsLeft = 0;
+    this.jesseSlowedByJane = false;
+    this.withdrawalFrozenRemaining = 0;
+    this.deaCheckTimer = 42;
+    this.burnerPhoneTimer = 40;
+    this.burnerPhoneCountdown = 0;
+    this.burnerPhoneAnswered = false;
+    this.twinsTriggersThisShift = 0;
+    this.twinsPhase = 'hidden';
+    this.twinsPhaseTimer = 0;
+    this.twinsCupsServed = 0;
+    this.twinsSyncRemaining = 0;
+    this.twinsWaitPatience = 0;
+    this.janeRig.setActive(false);
+    this.twinsRig.setFormationState('hidden');
+    this.burnerPhone.setRinging(false);
+    this.deaManager.cancel();
+    this.deaManager.setHeatLevel(this.save.deaHeat, this.save.currentStage);
+    this.floorboardStash.setUrgentHighlight(false);
+    this.audio.setThreatDucking(false);
     this.shiftSummary = null;
     this.eventDirector.reset();
     this.customerQueue.clearAll();
@@ -758,11 +895,61 @@ export class GameEngine {
     this.emitSnapshot();
   }
 
+  toggleFloorboardStash(): void {
+    if (this.phase !== 'playing' || this.modalPauseLock || this.dialogueModeA) return;
+    this.audio.unlock();
+    this.blueSyrupStashed = !this.blueSyrupStashed;
+    this.floorboardStash.setStashed(this.blueSyrupStashed, true);
+    this.pipette.setBlueSyrupStashed(this.blueSyrupStashed);
+    this.floorboardStash.setUrgentHighlight(this.deaManager.isActive() && !this.blueSyrupStashed);
+    this.audio.getSfx()?.playFloorboardHatch(this.blueSyrupStashed);
+    triggerHaptic(22, this.save.settings.hapticsEnabled);
+    this.showModeBCallout(
+      'Walter Roast',
+      this.blueSyrupStashed ? 'Contraband Stashed' : 'Contraband Exposed',
+      'walter',
+      this.blueSyrupStashed ? '#10B981' : '#F59E0B',
+      this.blueSyrupStashed
+        ? 'Blue Crysta-Syrup sealed under the floorboards. Safe from DEA Spot Checks.'
+        : 'Blue Crysta-Syrup back on the pipette rack — keep an eye out for Hank.'
+    );
+    this.emitSnapshot();
+  }
+
+  answerBurnerPhone(): void {
+    if (this.phase !== 'playing' || this.modalPauseLock || this.dialogueModeA) return;
+    if (this.burnerPhoneCountdown <= 0) return;
+    this.audio.unlock();
+    this.burnerPhoneAnswered = true;
+    this.burnerPhone.setRinging(false);
+    this.audio.getSfx()?.playClick();
+    triggerHaptic([30, 40, 30], this.save.settings.hapticsEnabled);
+    this.showModeBCallout(
+      'Unknown Caller',
+      'BURNER PHONE · 1 MINUTE',
+      'twins',
+      '#EF4444',
+      '"One minute. Two men in silver suits are crossing the lot. Have TWO identical 80%+ cups ready — no Chili-P."'
+    );
+    this.emitSnapshot();
+  }
+
+  dismissLowFpsWarning(): void {
+    this.fpsMonitor.dismissWarning();
+    this.emitSnapshot();
+  }
+
+  applyLowPresetFromWatchdog(): void {
+    this.fpsMonitor.dismissWarning();
+    this.updateSettings({ graphicsPreset: 'LOW' });
+  }
+
   cycleReagent(): void {
     if (this.phase !== 'playing' || this.modalPauseLock || this.dialogueModeA) return;
-    const options: ReagentId[] = this.save.unlockedItems.includes('blue_syrup')
-      ? ['chili_p', 'blue_syrup', 'none']
-      : ['chili_p', 'none'];
+    const options: ReagentId[] = ['chili_p'];
+    if (this.save.unlockedItems.includes('blue_syrup')) options.push('blue_syrup');
+    if (this.save.unlockedItems.includes('ricin_amon')) options.push('ricin_amon');
+    options.push('none');
     const idx = options.indexOf(this.selectedReagent);
     const next = options[(idx + 1) % options.length];
     this.selectedReagent = next;
@@ -784,6 +971,8 @@ export class GameEngine {
       inventory: this.save.inventory,
       unlockedItems: this.save.unlockedItems,
       runnerActive: this.streetRunners.isActive(),
+      blueSyrupStashed: this.blueSyrupStashed,
+      bellRushActive: this.bellRushRemaining > 0,
     });
 
     if (advice.nextStation === 'dump') {
@@ -794,7 +983,13 @@ export class GameEngine {
       this.selectedReagent = advice.recommendedReagent;
       this.walterRig.setReagentHint(this.selectedReagent);
     }
-    if (advice.nextStation === 'window' && !this.customerQueue.getActive() && this.streetRunners.isActive()) {
+    if (
+      advice.nextStation === 'window' &&
+      this.twinsPhase !== 'waiting' &&
+      this.janeVisitRemaining <= 0 &&
+      !this.customerQueue.getActive() &&
+      this.streetRunners.isActive()
+    ) {
       this.serveStreetRunnerThermos();
       return;
     }
@@ -874,7 +1069,11 @@ export class GameEngine {
         return;
       }
       if (this.selectedReagent === 'none') {
-        this.showModeBCallout('Walter Roast', 'Pipette Rack', 'walter', '#9CA3AF', 'Select Chili-P or Blue Crysta-Syrup on the bench selector.');
+        this.showModeBCallout('Walter Roast', 'Pipette Rack', 'walter', '#9CA3AF', 'Select Chili-P, Blue Crysta-Syrup, or Ricin-amon on the bench selector.');
+        return;
+      }
+      if (this.selectedReagent === 'blue_syrup' && this.blueSyrupStashed) {
+        this.showModeBCallout('Walter Roast', 'Contraband Stashed', 'walter', '#F59E0B', 'Blue Crysta-Syrup is sealed under the floorboards. Tap [X] to un-stash it first.');
         return;
       }
       if ((this.save.inventory[this.selectedReagent] ?? 0) <= 0) {
@@ -975,6 +1174,18 @@ export class GameEngine {
       return;
     }
 
+    // 1. Stage 4 Salamancafe Twins Priority Dual-Sync Serving!
+    if (this.twinsPhase === 'waiting') {
+      this.handleServeToTwins();
+      return;
+    }
+
+    // 2. Stage 3 Jane Margo-latte Priority Window Visit!
+    if (this.janeVisitRemaining > 0) {
+      this.handleServeToJane();
+      return;
+    }
+
     // If a Street Runner is waiting and no boss is at the window, allow serving thermoses or prioritize active customer
     const activeEntity = this.customerQueue.getActive();
     if (!activeEntity && this.streetRunners.isActive()) {
@@ -995,9 +1206,39 @@ export class GameEngine {
       streak: this.streak,
       companions: this.save.companions,
       hypeFrenzyActive: this.hypeFrenzyRemaining > 0,
+      deaHeat: this.save.deaHeat,
+      gothicLatteBuffActive: this.gothicLatteCupsLeft > 0,
     });
 
-    // Apply stats & economy
+    // Apply stats, Gothic Latte Art buff consumption, Ricin-amon freeze, & persistent DEA Heat
+    if (this.gothicLatteCupsLeft > 0 && !evaluation.isBurntSludge) {
+      this.gothicLatteCupsLeft = Math.max(0, this.gothicLatteCupsLeft - 1);
+    }
+    if (this.cup.reagent === 'ricin_amon' && !evaluation.isBurntSludge) {
+      this.withdrawalFrozenRemaining = 20;
+      this.showModeBCallout(
+        'Walter Roast',
+        'Ricin-amon Dust',
+        'walter',
+        '#F59E0B',
+        'Spiced calm — customer withdrawal timers frozen for 20s! (+1.5 DEA Heat)'
+      );
+    }
+    if (evaluation.heatDelta > 0) {
+      this.addDeaHeat(evaluation.heatDelta);
+    }
+
+    // Stakeout (75%+ DEA Heat): serving Blue Crema carries a 15% risk of an instant Hank Spot Check!
+    if (
+      this.save.deaHeat >= 75 &&
+      this.cup.reagent === 'blue_syrup' &&
+      !this.deaManager.isActive() &&
+      !this.eventDirector.isLocked() &&
+      Math.random() < 0.15
+    ) {
+      this.eventDirector.requestInterrupt({ type: 'DEA_SPOT_CHECK', priority: 12 });
+    }
+
     this.save.cash = Math.max(0, this.save.cash + evaluation.totalPayout);
     this.save.stats.totalCupsBrewed += 1;
     this.save.stats.totalCashEarned += evaluation.totalPayout;
@@ -1152,20 +1393,233 @@ export class GameEngine {
     this.rv.updateCupVisual({ hasBean: false, brewed: false, burnt: false, hasMilk: false, reagent: 'none' });
     this.advanceTutorialIfNeeded('window');
 
-    // Check Stage Conquest / Shift Completion
+    // Check Stage Conquest / Shift Completion (Stages 1-4)
     if (nextTurf >= 100 && !this.save.freeplayMode) {
       if (this.save.currentStage === 1 && this.save.highestUnlockedStage < 2) {
         this.save.highestUnlockedStage = 2;
         this.krazyRig.setSlumped(true);
         this.audio.getSfx()?.playVictoryFanfare();
-        this.finishShift(true, false);
-      } else if (this.save.currentStage === 2 && !this.save.part1Completed) {
+        this.finishShift(true, false, false);
+      } else if (this.save.currentStage === 2 && this.save.highestUnlockedStage < 3) {
         this.save.part1Completed = true;
+        this.save.highestUnlockedStage = 3;
         this.audio.getSfx()?.playVictoryFanfare();
-        this.finishShift(true, true);
+        this.finishShift(true, true, false);
+      } else if (this.save.currentStage === 3 && this.save.highestUnlockedStage < 4) {
+        this.save.highestUnlockedStage = 4;
+        this.audio.getSfx()?.playVictoryFanfare();
+        this.finishShift(true, false, false);
+      } else if (this.save.currentStage === 4 && !this.save.part2Completed) {
+        this.save.part2Completed = true;
+        this.audio.getSfx()?.playVictoryFanfare();
+        this.finishShift(true, false, true);
       }
     } else if (this.shiftCupsServed >= this.shiftCupQuota && !this.save.freeplayMode) {
-      this.finishShift(false, false);
+      this.finishShift(false, false, false);
+    }
+
+    SaveManager.save(this.save);
+    this.emitSnapshot();
+  }
+
+  private addDeaHeat(delta: number): void {
+    const nextHeat = Math.max(0, Math.min(100, Math.round((this.save.deaHeat + delta) * 10) / 10));
+    this.save.deaHeat = nextHeat;
+    this.deaManager.setHeatLevel(nextHeat, this.save.currentStage);
+
+    if (nextHeat >= 100) {
+      const impound = BalanceEngine.calculateImpoundResult(this.save.cash, this.save.hasHuell);
+      this.save.cash = impound.remainingCash;
+      this.save.deaHeat = impound.resetHeat;
+      this.shiftRvImpounded = true;
+      this.shiftImpoundSeizedCash += impound.seizedCash;
+      this.deaManager.setHeatLevel(this.save.deaHeat, this.save.currentStage);
+      this.audio.getSfx()?.playDeaSiren();
+      triggerHaptic([80, 50, 80, 50, 120], this.save.settings.hapticsEnabled);
+      this.emitWindowFloatingTag(`-$${impound.seizedCash}`, 'RV IMPOUNDED!', '#EF4444');
+      this.showModeBCallout(
+        'ASAC Hank Brew-der',
+        'DEA RV IMPOUND (100% HEAT)',
+        'hank',
+        '#EF4444',
+        `Feds impounded the Bounder! $${impound.seizedCash} seized (50% cash). DEA Heat reset to 40%.`
+      );
+    }
+  }
+
+  private handleServeToJane(): void {
+    const dummyCust = {
+      id: 'jane',
+      name: 'Jane Margo-latte',
+      archetype: 'jane' as CustomerArchetype,
+      recipeId: 'blue_crema_latte' as const,
+      recipeName: 'Gothic Pour',
+      requiredMinPurity: 65,
+      forbidsChiliP: false,
+      wantsEdible: null,
+      patience: 100,
+      maxPatience: 26,
+      isBoss: false,
+      isRare: false,
+      status: 'waiting' as const,
+      stepIcons: ['ico-coffee-bean', 'ico-flask-boiling', 'ico-milk-pitcher'],
+    };
+    const evalRes = BalanceEngine.calculateCup({
+      cup: this.cup,
+      customer: dummyCust,
+      stageId: this.save.currentStage,
+      streak: this.streak,
+      companions: this.save.companions,
+      hypeFrenzyActive: this.hypeFrenzyRemaining > 0,
+      deaHeat: this.save.deaHeat,
+    });
+
+    this.cup = createEmptyCup();
+    this.rv.updateCupVisual({ hasBean: false, brewed: false, burnt: false, hasMilk: false, reagent: 'none' });
+    this.walterRig.triggerAction('serve');
+
+    if (evalRes.isBurntSludge || evalRes.purity < 65) {
+      this.audio.getSfx()?.playDumpSludge();
+      this.showModeBCallout(
+        'Jane Margo-latte',
+        'Unimpressed',
+        'jane',
+        '#EF4444',
+        `Needs at least 65% purity for Gothic Latte Art (got ${evalRes.purity.toFixed(1)}%). Try another pour before she rides off!`
+      );
+      this.emitSnapshot();
+      return;
+    }
+
+    this.janeVisitRemaining = 0;
+    this.janeRig.setActive(false);
+    this.gothicLatteCupsLeft = 5;
+    this.save.cash += Math.max(45, evalRes.totalPayout);
+    this.shiftCashEarned += Math.max(45, evalRes.totalPayout);
+    this.audio.getSfx()?.playCrystalline99();
+    this.eventDirector.resolveActiveInterrupt();
+    this.emitWindowFloatingTag('GOTHIC LATTE ART', '+35% TIPS · 5 CUPS', '#C084FC');
+    this.showModeBCallout(
+      'Jane Margo-latte',
+      'Gothic Latte Art Buff',
+      'jane',
+      '#C084FC',
+      'Clean pour, chemist. Next 5 cups earn +35% tips and -25% withdrawal decay — Jesse is back at full speed!'
+    );
+    SaveManager.save(this.save);
+    this.emitSnapshot();
+  }
+
+  private handleServeToTwins(): void {
+    const dummyTwinsCust = {
+      id: 'twins',
+      name: 'Salamancafe Twins',
+      archetype: 'twins_left' as CustomerArchetype,
+      recipeId: 'blue_crema_latte' as const,
+      recipeName: 'Twin Sync Pour',
+      requiredMinPurity: 80,
+      forbidsChiliP: true,
+      wantsEdible: null,
+      patience: 100,
+      maxPatience: 30,
+      isBoss: true,
+      isRare: false,
+      status: 'waiting' as const,
+      stepIcons: ['ico-coffee-bean', 'ico-flask-boiling', 'ico-blue-crystal'],
+    };
+    const evalRes = BalanceEngine.calculateCup({
+      cup: this.cup,
+      customer: dummyTwinsCust,
+      stageId: this.save.currentStage,
+      streak: this.streak,
+      companions: this.save.companions,
+      hypeFrenzyActive: false,
+      deaHeat: this.save.deaHeat,
+    });
+    const hadChili = this.cup.reagent === 'chili_p';
+
+    this.cup = createEmptyCup();
+    this.rv.updateCupVisual({ hasBean: false, brewed: false, burnt: false, hasMilk: false, reagent: 'none' });
+    this.walterRig.triggerAction('serve');
+
+    if (this.twinsCupsServed === 0) {
+      this.twinsCupsServed = 1;
+      this.twinsFirstCupPurity = evalRes.purity;
+      this.twinsFirstCupHadChili = hadChili;
+      this.twinsSyncRemaining = 5.0;
+      this.audio.getSfx()?.playPipetteDrop();
+      this.emitWindowFloatingTag('TWIN 1/2 SERVED', '5.0s SYNC WINDOW!', '#E2E8F0');
+      this.showModeBCallout(
+        'Salamancafe Twins',
+        'SYNC WINDOW OPEN (5.0s)',
+        'twins',
+        '#E2E8F0',
+        `Cup 1 delivered (${evalRes.purity.toFixed(1)}%). Serve the SECOND identical 80%+ cup within 5.0 seconds!`
+      );
+      this.emitSnapshot();
+      return;
+    }
+
+    // Second cup served — evaluate Dual-Sync!
+    const syncElapsed = Math.max(0, 5.0 - this.twinsSyncRemaining);
+    const result = BalanceEngine.evaluateTwinsDualSync({
+      firstCupPurity: this.twinsFirstCupPurity,
+      secondCupPurity: evalRes.purity,
+      elapsedBetweenCupsSec: syncElapsed,
+      hadChiliP: this.twinsFirstCupHadChili || hadChili,
+      hadBurnt: evalRes.isBurntSludge,
+    });
+    this.resolveTwinsEncounter(result.passed, result.cashReward, result.turfDelta);
+  }
+
+  private resolveTwinsEncounter(passed: boolean, cashBonus: number, turfDelta: number): void {
+    this.audio.setThreatDucking(false);
+    this.twinsSyncRemaining = 0;
+    this.twinsCupsServed = 0;
+    const curTurf = this.save.turfByStage[this.save.currentStage] ?? 0;
+    const nextTurf = Math.max(0, Math.min(100, Math.round((curTurf + turfDelta) * 10) / 10));
+    this.save.turfByStage[this.save.currentStage] = nextTurf;
+
+    if (passed) {
+      this.save.cash += cashBonus;
+      this.shiftCashEarned += cashBonus;
+      this.save.stats.twinsSyncPassed += 1;
+      this.twinsPhase = 'departing';
+      this.twinsPhaseTimer = 2.4;
+      this.twinsRig.setFormationState('departing', 0);
+      this.audio.getSfx()?.playCrystalline99();
+      this.emitWindowFloatingTag(`+$${cashBonus}`, `+${turfDelta}% TURF · TWINS SATISFIED`, '#00E5FF');
+      this.showModeBCallout(
+        'Salamancafe Twins',
+        'DUAL SYNC PASSED',
+        'twins',
+        '#00E5FF',
+        `*Twin silent nods.* Both silver cups accepted simultaneously. (+$${cashBonus}, +${turfDelta}% Turf)`
+      );
+      this.eventDirector.resolveActiveInterrupt();
+
+      if (nextTurf >= 100 && this.save.currentStage === 4 && !this.save.part2Completed && !this.save.freeplayMode) {
+        this.save.part2Completed = true;
+        this.audio.getSfx()?.playVictoryFanfare();
+        this.finishShift(true, false, true);
+      }
+    } else {
+      this.twinsPhase = 'axe_slam';
+      this.twinsPhaseTimer = 1.6;
+      this.twinsRig.setFormationState('axe_slam', 0);
+      this.trauma = 0.96;
+      this.hitstopTimer = 0.065;
+      this.audio.getSfx()?.playTamperAxeSlam();
+      triggerHaptic([120, 40, 120], this.save.settings.hapticsEnabled);
+      this.customerQueue.dismissCurrent(true, 0);
+      this.emitWindowFloatingTag('SILVER TAMPER-AXE', `${turfDelta}% TURF · QUEUE WIPED`, '#EF4444');
+      this.showModeBCallout(
+        'Salamancafe Twins',
+        'DUAL SYNC FAILED',
+        'twins',
+        '#EF4444',
+        `*CLANG!* The Silver Tamper-Axe splits the window sill! Shoppers scatter in terror (${turfDelta}% Turf).`
+      );
     }
 
     SaveManager.save(this.save);
@@ -1216,13 +1670,20 @@ export class GameEngine {
     this.emitSnapshot();
   }
 
-  private finishShift(stageConquered: boolean, part1Victory: boolean): void {
+  private finishShift(stageConquered: boolean, part1Victory: boolean, part2Victory = false): void {
     const territory = getTerritoryById(this.save.currentStage);
     const pushback = stageConquered ? 0 : territory.shiftPushback;
     const curTurf = this.save.turfByStage[this.save.currentStage] ?? 0;
     const turfAfter = Math.max(0, Math.min(100, Math.round((curTurf - pushback) * 10) / 10));
     this.save.turfByStage[this.save.currentStage] = turfAfter;
     this.save.shiftsSinceJolz += 1;
+
+    // Overnight DEA Heat cooldown (-8.0 per shift)
+    const heatBefore = this.save.deaHeat;
+    const heatAfter = BalanceEngine.applyOvernightHeatDecay(heatBefore);
+    const heatDecay = Math.round((heatBefore - heatAfter) * 10) / 10;
+    this.save.deaHeat = heatAfter;
+    this.deaManager.setHeatLevel(heatAfter, this.save.currentStage);
 
     this.shiftSummary = {
       shiftNumber: this.save.shiftNumber,
@@ -1239,11 +1700,16 @@ export class GameEngine {
       rivalPushback: pushback,
       stageConquered,
       part1Victory,
+      part2Victory,
+      deaHeatBefore: this.shiftHeatStart,
+      deaHeatAfter: heatAfter,
+      rvImpounded: this.shiftRvImpounded,
+      impoundSeizedCash: this.shiftImpoundSeizedCash,
     };
 
     this.save.shiftNumber += 1;
     SaveManager.save(this.save);
-    this.setPhase(part1Victory ? 'victory' : 'manifest');
+    this.setPhase(part1Victory || part2Victory ? 'victory' : 'manifest');
   }
 
   startNextShift(targetStageId?: number): void {
@@ -1256,15 +1722,21 @@ export class GameEngine {
 
   enterFreeplay(): void {
     this.save.freeplayMode = true;
-    this.save.highestUnlockedStage = 2;
+    this.save.highestUnlockedStage = Math.max(this.save.highestUnlockedStage, 4);
     SaveManager.save(this.save);
     this.beginShift();
     this.setPhase('playing');
-    this.showModeBCallout('Jesse Drinkman', 'Freeplay Active', 'jesse', '#00E5FF', 'Freeplay unlocked! Chase 99.1% streaks, unlock Pixelilo & Lilo 3D, and stack cash for Part 2.');
+    this.showModeBCallout(
+      'Jesse Drinkman',
+      'Freeplay Active',
+      'jesse',
+      '#00E5FF',
+      'Freeplay unlocked across Stages 1-4! Chase 99.1% streaks, outsmart the Twins, and stack cash for Part 3.'
+    );
   }
 
   travelToStage(stageId: number): boolean {
-    if (stageId > 2) return false; // Stages 3-8 locked for Parts 2-4
+    if (stageId < 1 || stageId > 4) return false; // Stages 5-8 locked for Parts 3-4
     if (stageId > this.save.highestUnlockedStage && !this.save.freeplayMode) return false;
     this.syncStageWorld(stageId);
     this.beginShift();
@@ -1323,8 +1795,10 @@ export class GameEngine {
     this.syncAudioSettings();
     this.walterRig.setOutfit(this.save.settings.walterOutfit);
     if (patch.graphicsPreset) {
+      document.body.classList.toggle('gfx-low', patch.graphicsPreset === 'LOW');
       setProceduralDetailPreset(patch.graphicsPreset);
-      this.rendererBundle?.applyPreset(patch.graphicsPreset);
+      this.fpsMonitor.resetWatchdog();
+      this.rendererBundle?.applyPreset(patch.graphicsPreset, this.worldComposer.getSunLight());
       const cfg = GRAPHICS_PRESETS[patch.graphicsPreset];
       this.worldComposer.setShadowMapSize(cfg.shadowMapSize);
       this.worldComposer.setClutterScale(cfg.clutterScale);
@@ -1412,6 +1886,82 @@ export class GameEngine {
     this.emitSnapshot();
   }
 
+  private executeBellRush(): void {
+    this.audio.setThreatDucking(true);
+    this.audio.getSfx()?.playTioBellRush();
+    triggerHaptic([40, 40, 40, 40, 40], this.save.settings.hapticsEnabled);
+    this.tioRig.triggerBellDing();
+    this.bellRushRemaining = 12;
+    this.showModeBCallout(
+      'Tio Salaman-café',
+      'BRASS BELL RUSH (12s)',
+      'tio',
+      '#F59E0B',
+      '*DING! DING! DING!* Withdrawal decay DOUBLED for 12s! Tio Cortados boil 50% faster during the rush!'
+    );
+    this.emitSnapshot();
+  }
+
+  private executeJaneVisit(): void {
+    this.audio.getSfx()?.playJaneMotoRev();
+    this.janeVisitRemaining = 26;
+    this.janeRig.setActive(true);
+    this.showModeBCallout(
+      'Jane Margo-latte',
+      'MOTORCYCLE VISIT (26s)',
+      'jane',
+      '#C084FC',
+      'Jesse is distracted chatting with Jane! Serve her a clean >=65% cup for Gothic Latte Art (+35% tips, 5 cups).'
+    );
+    this.emitSnapshot();
+  }
+
+  private executeDeaSpotCheck(): void {
+    const hasStrayCat = this.save.companions.includes('junkyard_cat');
+    this.audio.setThreatDucking(true);
+    this.audio.getSfx()?.playDeaSiren();
+    triggerHaptic([60, 40, 60], this.save.settings.hapticsEnabled);
+    this.deaManager.startSpotCheck(hasStrayCat);
+    const blueExposed = this.isBlueSyrupExposed();
+    this.floorboardStash.setUrgentHighlight(blueExposed);
+    this.showModeBCallout(
+      'ASAC Hank Brew-der',
+      hasStrayCat ? 'DEA SPOT CHECK (+5s STRAY CAT WARNING)' : 'DEA SPOT CHECK INBOUND',
+      'hank',
+      '#EF4444',
+      blueExposed
+        ? 'Hank is walking toward the window! Press [X] or click the Floorboard Hatch to stash Blue Crysta-Syrup!'
+        : 'Hank is inspecting the window! Contraband is safely stashed — keep brewing clean.'
+    );
+    this.emitSnapshot();
+  }
+
+  private executeBurnerPhoneWarning(): void {
+    this.audio.setThreatDucking(true);
+    this.audio.getSfx()?.playBurnerPhoneBuzz();
+    triggerHaptic([50, 30, 50, 30, 50], this.save.settings.hapticsEnabled);
+    this.burnerPhone.setVisible(true);
+    this.burnerPhone.setRinging(true);
+    this.burnerPhoneCountdown = 10;
+    this.burnerPhoneAnswered = false;
+    this.showModeBCallout(
+      'RV Burner Phone',
+      '1 MINUTE WARNING (10s PREP)',
+      'twins',
+      '#EF4444',
+      'Burner flip-phone buzzing on the window frame! Tap [B] to answer and prep TWO identical 80%+ cups!'
+    );
+    this.emitSnapshot();
+  }
+
+  private isBlueSyrupExposed(): boolean {
+    return (
+      !this.blueSyrupStashed &&
+      this.save.unlockedItems.includes('blue_syrup') &&
+      (this.save.inventory.blue_syrup > 0 || this.cup.reagent === 'blue_syrup')
+    );
+  }
+
   private handleBlueJarClick(): void {
     const now = performance.now();
     if (now - this.blueJarLastClick > 2600) {
@@ -1468,24 +2018,82 @@ export class GameEngine {
           this.save.inventory[k] = spec?.maxStock ?? 30;
         });
         this.save.unlockedItems = Array.from(
-          new Set([...this.save.unlockedItems, 'distilled_h2o', 'cartel_reserve', 'madrigal_origin', 'blue_syrup', 'crustless_sandwich'])
+          new Set([
+            ...this.save.unlockedItems,
+            'distilled_h2o',
+            'cartel_reserve',
+            'madrigal_origin',
+            'blue_syrup',
+            'ricin_amon',
+            'crustless_sandwich',
+          ])
         );
         this.syncVisualUnlocks();
         break;
       case 'set_turf_95':
         this.save.turfByStage[this.save.currentStage] = 95;
-        this.save.highestUnlockedStage = 2;
+        this.save.highestUnlockedStage = Math.max(this.save.highestUnlockedStage, 4);
         if (this.save.currentStage === 1) this.krazyRig.setTurfPercent(95);
         break;
       case 'jump_stage_1':
-        this.save.highestUnlockedStage = 2;
         this.syncStageWorld(1);
         this.beginShift();
         break;
       case 'jump_stage_2':
-        this.save.highestUnlockedStage = 2;
+        this.save.highestUnlockedStage = Math.max(this.save.highestUnlockedStage, 2);
         this.syncStageWorld(2);
         this.beginShift();
+        break;
+      case 'jump_stage_3':
+        this.save.highestUnlockedStage = Math.max(this.save.highestUnlockedStage, 3);
+        this.syncStageWorld(3);
+        this.beginShift();
+        break;
+      case 'jump_stage_4':
+        this.save.highestUnlockedStage = Math.max(this.save.highestUnlockedStage, 4);
+        this.syncStageWorld(4);
+        this.beginShift();
+        break;
+      case 'unlock_stage_3_4':
+        this.save.highestUnlockedStage = 4;
+        this.save.part1Completed = true;
+        break;
+      case 'unlock_all_dev':
+        this.save = applyDevFullUnlock(this.save);
+        this.tutorial.skip();
+        this.syncVisualUnlocks();
+        if (this.save.currentStage === 1) this.krazyRig.setTurfPercent(100);
+        this.audio.getSfx()?.playCrystalline99();
+        if (this.phase === 'playing') {
+          this.showModeBCallout(
+            'BoostedByCaffeine QA',
+            'DEV SANDBOX UNLOCKED',
+            'walter',
+            '#00E5FF',
+            'All territories (Stages 1-4 at 100% turf), gear, max pantry stock, 5 companions, and $5,000 unlocked.'
+          );
+        }
+        break;
+      case 'set_heat': {
+        const val = Number(payload ?? '55');
+        this.save.deaHeat = Math.max(0, Math.min(100, Number.isFinite(val) ? val : 55));
+        this.deaManager.setHeatLevel(this.save.deaHeat, this.save.currentStage);
+        break;
+      }
+      case 'spawn_hank':
+        this.eventDirector.requestInterrupt({ type: 'DEA_SPOT_CHECK', priority: 12 }, true);
+        break;
+      case 'toggle_stash':
+        this.toggleFloorboardStash();
+        break;
+      case 'trigger_bell_rush':
+        this.eventDirector.requestInterrupt({ type: 'BELL_RUSH', priority: 9 }, true);
+        break;
+      case 'spawn_jane':
+        this.eventDirector.requestInterrupt({ type: 'JANE_VISIT', priority: 8 }, true);
+        break;
+      case 'trigger_twins':
+        this.eventDirector.requestInterrupt({ type: 'BURNER_PHONE', priority: 14 }, true);
         break;
       case 'spawn_tuco':
         this.eventDirector.requestInterrupt({ type: 'TUCO_TASTE_TEST', priority: 10 }, true);
@@ -1555,13 +2163,21 @@ export class GameEngine {
         this.save.turfByStage[2] = 100;
         this.save.currentStage = 2;
         this.save.part1Completed = true;
-        this.finishShift(true, true);
+        this.save.highestUnlockedStage = Math.max(this.save.highestUnlockedStage, 3);
+        this.finishShift(true, true, false);
+        break;
+      case 'preview_part2_victory':
+        this.save.turfByStage[4] = 100;
+        this.save.currentStage = 4;
+        this.save.part2Completed = true;
+        this.finishShift(true, false, true);
         break;
       case 'preview_credits':
         this.setPhase('credits');
         break;
       case 'reset_clean':
         this.save = SaveManager.reset();
+        this.blueSyrupStashed = false;
         this.syncStageWorld(1);
         this.syncVisualUnlocks();
         this.syncAudioSettings();
@@ -1597,7 +2213,11 @@ export class GameEngine {
     this.lastFrameTime = now;
     const dt = Math.min(rawDt, 0.05); // Clamped dt <= 0.05s
     this.elapsed += dt;
-    this.fpsMonitor.sample(rawDt);
+    const canAutoDowngrade =
+      this.phase === 'playing' &&
+      this.save.settings.graphicsPreset !== 'LOW' &&
+      !this.rendererBundle?.isSoftwareGl;
+    this.fpsMonitor.sample(rawDt, canAutoDowngrade);
 
     const simActive = this.phase === 'playing' && !this.modalPauseLock && !this.dialogueModeA;
 
@@ -1640,7 +2260,7 @@ export class GameEngine {
       this.walterRig.group.visible = this.phase === 'playing' && !roam.cabPeekActive;
     }
 
-    // Trauma-squared decaying camera shake (Tuco Counter Slam)
+    // Trauma-squared decaying camera shake (Tuco Slam / Twins Axe Slam)
     if (this.trauma > 0) {
       this.trauma = Math.max(0, this.trauma - dt * 2.8);
       const shake = this.trauma * this.trauma;
@@ -1654,7 +2274,7 @@ export class GameEngine {
       if (!this.save.freeplayMode && !this.tutorial.isActive()) {
         this.shiftTimeLeft = Math.max(0, this.shiftTimeLeft - simDt);
         if (this.shiftTimeLeft <= 0) {
-          this.finishShift(false, false);
+          this.finishShift(false, false, false);
         }
       }
 
@@ -1664,11 +2284,150 @@ export class GameEngine {
       if (this.boilerDebuffRemaining > 0) {
         this.boilerDebuffRemaining = Math.max(0, this.boilerDebuffRemaining - simDt);
       }
+      if (this.withdrawalFrozenRemaining > 0) {
+        this.withdrawalFrozenRemaining = Math.max(0, this.withdrawalFrozenRemaining - simDt);
+      }
 
-      // Bunsen boiler gentler skill-based heating curve + audio sweet-spot & burn telegraphs
+      // Stage 3 Bell Rush countdown
+      if (this.bellRushRemaining > 0) {
+        this.bellRushRemaining = Math.max(0, this.bellRushRemaining - simDt);
+        if (this.bellRushRemaining <= 0) {
+          this.audio.setThreatDucking(false);
+          if (this.eventDirector.getActiveInterrupt()?.type === 'BELL_RUSH') {
+            this.eventDirector.resolveActiveInterrupt();
+          }
+        }
+      }
+
+      // Stage 3 Jane Margo-latte visit timer
+      if (this.janeVisitRemaining > 0) {
+        this.janeVisitRemaining = Math.max(0, this.janeVisitRemaining - simDt);
+        if (this.janeVisitRemaining <= 0) {
+          this.janeRig.setActive(false);
+          this.jesseSlowedByJane = true;
+          if (this.eventDirector.getActiveInterrupt()?.type === 'JANE_VISIT') {
+            this.eventDirector.resolveActiveInterrupt();
+          }
+          this.showModeBCallout(
+            'Jesse Drinkman',
+            'Heartbreak Slow',
+            'jesse',
+            '#EF4444',
+            'Jane rode off before we poured her cup... Jesse is moving 50% slower for the rest of the shift.'
+          );
+        }
+      }
+
+      // Stage 4 Burner Phone ("1 MINUTE") -> Salamancafe Twins Ambush choreography
+      if (this.burnerPhoneCountdown > 0) {
+        this.burnerPhoneCountdown = Math.max(0, this.burnerPhoneCountdown - simDt);
+        if (this.burnerPhoneCountdown <= 0) {
+          this.burnerPhone.setRinging(false);
+          this.twinsPhase = 'approaching';
+          this.twinsPhaseTimer = 2.6;
+          this.twinsCupsServed = 0;
+          this.twinsSyncRemaining = 0;
+          this.twinsWaitPatience = 30;
+          this.twinsRig.setFormationState('approaching', 0);
+          this.showModeBCallout(
+            'Salamancafe Twins',
+            'LOCKSTEP APPROACH',
+            'twins',
+            '#E2E8F0',
+            'Leonel & Marco are marching to the serving window. Serve TWO identical >=80% cups within 5.0 seconds!'
+          );
+        }
+      }
+
+      if (this.twinsPhase === 'approaching') {
+        this.twinsPhaseTimer = Math.max(0, this.twinsPhaseTimer - simDt);
+        this.twinsRig.setFormationState('approaching', 1 - this.twinsPhaseTimer / 2.6);
+        if (this.twinsPhaseTimer <= 0) {
+          this.twinsPhase = 'waiting';
+          this.twinsRig.setFormationState('waiting', 1);
+        }
+      } else if (this.twinsPhase === 'waiting') {
+        if (this.twinsCupsServed === 1) {
+          this.twinsSyncRemaining = Math.max(0, this.twinsSyncRemaining - simDt);
+          if (this.twinsSyncRemaining <= 0) {
+            this.resolveTwinsEncounter(false, 0, -12);
+          }
+        } else {
+          this.twinsWaitPatience = Math.max(0, this.twinsWaitPatience - simDt);
+          if (this.twinsWaitPatience <= 0) {
+            this.resolveTwinsEncounter(false, 0, -12);
+          }
+        }
+      } else if (this.twinsPhase === 'axe_slam') {
+        this.twinsPhaseTimer = Math.max(0, this.twinsPhaseTimer - simDt);
+        if (this.twinsPhaseTimer <= 0) {
+          this.twinsPhase = 'departing';
+          this.twinsPhaseTimer = 2.2;
+          this.twinsRig.setFormationState('departing', 0);
+          this.eventDirector.resolveActiveInterrupt();
+        }
+      } else if (this.twinsPhase === 'departing') {
+        this.twinsPhaseTimer = Math.max(0, this.twinsPhaseTimer - simDt);
+        this.twinsRig.setFormationState('departing', 1 - this.twinsPhaseTimer / 2.2);
+        if (this.twinsPhaseTimer <= 0) {
+          this.twinsPhase = 'hidden';
+          this.twinsRig.setFormationState('hidden', 0);
+        }
+      }
+
+      // ASAC Hank Spot Check update
+      const hankEvent = this.deaManager.update(simDt, this.elapsed, this.isBlueSyrupExposed());
+      if (hankEvent) {
+        this.audio.setThreatDucking(false);
+        this.floorboardStash.setUrgentHighlight(false);
+        this.eventDirector.resolveActiveInterrupt();
+        const outcome = BalanceEngine.calculateHankCheckOutcome(hankEvent.type === 'busted');
+        if (!outcome.passed) {
+          this.save.cash = Math.max(0, this.save.cash - outcome.cashPenalty);
+          const curTurf = this.save.turfByStage[this.save.currentStage] ?? 0;
+          this.save.turfByStage[this.save.currentStage] = Math.max(
+            0,
+            Math.round((curTurf - outcome.turfPenalty) * 10) / 10
+          );
+          this.trauma = 0.72;
+          this.audio.getSfx()?.playTucoSlam();
+          this.emitWindowFloatingTag(`-$${outcome.cashPenalty}`, 'DEA CONTRABAND FINE', '#EF4444');
+          this.showModeBCallout(
+            'ASAC Hank Brew-der',
+            'SPOT CHECK FAILED',
+            'hank',
+            '#EF4444',
+            `Hank spotted glowing Blue Crysta-Syrup on the rack! (-$${outcome.cashPenalty}, -${outcome.turfPenalty}% Turf)`
+          );
+        } else {
+          this.save.stats.hankChecksPassed += 1;
+          this.audio.getSfx()?.playCashRegister();
+          this.emitWindowFloatingTag('CLEAN INSPECTION', 'HANK CLEARED LOT', '#10B981');
+          this.showModeBCallout(
+            'ASAC Hank Brew-der',
+            'SPOT CHECK PASSED',
+            'hank',
+            '#10B981',
+            '"Looks like plain desert coffee to me. Stay out of trouble, pal."'
+          );
+        }
+        SaveManager.save(this.save);
+      }
+
+      // Bunsen boiler skill-based heating curve + Tio Cortado 50% Bell Rush boost + audio chimes
       if (this.boilerActive) {
         const bounds = BalanceEngine.getSweetSpotBounds(this.save.companions);
-        const rate = computeBoilerHeatRate(this.boilerTempC, bounds.min, bounds.max, this.boilerDebuffRemaining > 0);
+        const curCust = this.customerQueue.getActiveSnapshot();
+        const bellCortadoBoost =
+          this.bellRushRemaining > 0 &&
+          (curCust?.recipeId === 'tio_cortado' || this.selectedReagent === 'ricin_amon');
+        const rate = computeBoilerHeatRate(
+          this.boilerTempC,
+          bounds.min,
+          bounds.max,
+          this.boilerDebuffRemaining > 0,
+          bellCortadoBoost
+        );
         this.boilerTempC += rate * simDt;
         const zone = classifyBoilerZone(true, this.boilerTempC, bounds.min, bounds.max);
         if (zone === 'sweet' && !this.boilerSweetCuePlayed) {
@@ -1684,7 +2443,7 @@ export class GameEngine {
         }
       }
 
-      // EventDirector & Stage 2 Tuco Cut-In Scheduler (twice per shift)
+      // EventDirector & Stage 2/3/4 Encounter Schedulers
       this.eventDirector.update(simDt);
       if (this.save.currentStage === 2 && this.tucoTriggersThisShift < 2 && !this.eventDirector.isLocked()) {
         this.tucoTimer -= simDt;
@@ -1692,6 +2451,37 @@ export class GameEngine {
           this.tucoTriggersThisShift += 1;
           this.tucoTimer = 58;
           this.eventDirector.requestInterrupt({ type: 'TUCO_TASTE_TEST', priority: 10 });
+        }
+      }
+
+      if (this.save.currentStage === 3 && !this.eventDirector.isLocked()) {
+        this.bellRushTimer -= simDt;
+        if (this.bellRushTimer <= 0) {
+          this.bellRushTimer = 45;
+          this.eventDirector.requestInterrupt({ type: 'BELL_RUSH', priority: 9 });
+        } else if (!this.janeTriggeredThisShift) {
+          this.janeTimer -= simDt;
+          if (this.janeTimer <= 0) {
+            this.janeTriggeredThisShift = true;
+            this.eventDirector.requestInterrupt({ type: 'JANE_VISIT', priority: 8 });
+          }
+        }
+      }
+
+      if (this.save.currentStage >= 3 && this.save.deaHeat >= 50 && !this.eventDirector.isLocked()) {
+        this.deaCheckTimer -= simDt;
+        if (this.deaCheckTimer <= 0) {
+          this.deaCheckTimer = 54;
+          this.eventDirector.requestInterrupt({ type: 'DEA_SPOT_CHECK', priority: 12 });
+        }
+      }
+
+      if (this.save.currentStage === 4 && this.twinsTriggersThisShift < 2 && !this.eventDirector.isLocked()) {
+        this.burnerPhoneTimer -= simDt;
+        if (this.burnerPhoneTimer <= 0) {
+          this.twinsTriggersThisShift += 1;
+          this.burnerPhoneTimer = 64;
+          this.eventDirector.requestInterrupt({ type: 'BURNER_PHONE', priority: 14 });
         }
       }
 
@@ -1705,16 +2495,27 @@ export class GameEngine {
       }
 
       // Customer Queue & Street Runners
+      const twinsOccupyingWindow = this.twinsPhase !== 'hidden' || this.burnerPhoneCountdown > 0;
       this.customerQueue.update(simDt, this.elapsed, {
-        allowSpawning: !this.eventDirector.isLocked(),
-        pausePatience: this.tutorial.isActive(),
+        allowSpawning: !this.eventDirector.isLocked() && !twinsOccupyingWindow,
+        pausePatience: this.tutorial.isActive() || this.janeVisitRemaining > 0,
         stageId: this.save.currentStage,
         unlockedItems: this.save.unlockedItems,
         companions: this.save.companions,
         shiftsSinceJolz: this.save.shiftsSinceJolz,
+        bellRushActive: this.bellRushRemaining > 0,
+        gothicLatteBuffActive: this.gothicLatteCupsLeft > 0,
+        withdrawalFrozen: this.withdrawalFrozenRemaining > 0,
+        stakeoutSpawnSlowdown: this.save.deaHeat >= 75,
+        stepBackForTwins: twinsOccupyingWindow,
       });
 
-      this.streetRunners.update(simDt, this.elapsed, !this.tutorial.isActive() && !this.eventDirector.isLocked(), this.save.currentStage);
+      this.streetRunners.update(
+        simDt,
+        this.elapsed,
+        !this.tutorial.isActive() && !this.eventDirector.isLocked() && !twinsOccupyingWindow,
+        this.save.currentStage
+      );
 
       if (this.dialogueModeB) {
         this.dialogueModeBTimer -= simDt;
@@ -1738,6 +2539,8 @@ export class GameEngine {
       inventory: this.save.inventory,
       unlockedItems: this.save.unlockedItems,
       runnerActive: this.streetRunners.isActive(),
+      blueSyrupStashed: this.blueSyrupStashed,
+      bellRushActive: this.bellRushRemaining > 0,
     });
     const tutHighlight = this.tutorial.getHighlightStation();
     const smartTarget = tutHighlight ?? (liveAdvice.nextStation !== 'dump' ? liveAdvice.nextStation : null);
@@ -1747,7 +2550,9 @@ export class GameEngine {
     this.pipette.setMilkHighlight(smartTarget === 'milk' || this.hoveredStation === 'milk');
     this.pipette.setPipetteHighlight(smartTarget === 'pipette' || this.hoveredStation === 'pipette');
     this.edibles.setHighlight(smartTarget === 'edibles' || this.hoveredStation === 'edibles');
-    this.rv.setWindowHighlight(smartTarget === 'window' || this.hoveredStation === 'window');
+    this.rv.setWindowHighlight(
+      smartTarget === 'window' || this.hoveredStation === 'window' || this.twinsPhase === 'waiting'
+    );
 
     this.bunsen.setState(this.boilerActive, this.boilerTempC);
     this.worldComposer.update(dt, this.elapsed);
@@ -1757,14 +2562,17 @@ export class GameEngine {
     this.bunsen.update(dt, this.elapsed);
     this.pipette.update(dt, this.elapsed);
     this.edibles.update(dt, this.elapsed);
+    this.floorboardStash.update(dt, this.elapsed);
+    this.burnerPhone.update(dt, this.elapsed);
     this.walterRig.update(dt, this.elapsed, this.boilerActive);
     const activeRecipe = activeCustSnap ? getRecipeById(activeCustSnap.recipeId) : null;
     const milkKey: MilkId = this.selectedMilk !== 'none' ? this.selectedMilk : 'whole_milk';
+    const jesseDt = this.jesseSlowedByJane ? dt * 0.5 : dt;
     this.jesseController.update({
-      dt,
+      dt: jesseDt,
       elapsed: this.elapsed,
-      simActive: simActive && simDt > 0,
-      autoPrepEnabled: this.save.settings.jesseAutoPrep,
+      simActive: simActive && simDt > 0 && this.janeVisitRemaining <= 0,
+      autoPrepEnabled: this.save.settings.jesseAutoPrep && this.janeVisitRemaining <= 0,
       tutorialActive: this.tutorial.isActive(),
       activeCustomer: activeCustSnap,
       customerRequiresMilk: Boolean(activeRecipe?.requiresMilk),
@@ -1786,13 +2594,16 @@ export class GameEngine {
       turfPercent: this.save.turfByStage[this.save.currentStage] ?? 0,
     });
     this.lowriderRig.update(dt, this.elapsed);
+    if (this.tioRig.group.visible) this.tioRig.update(dt, this.elapsed);
+    if (this.janeRig.group.visible) this.janeRig.update(dt, this.elapsed);
+    if (this.twinsPhase !== 'hidden') this.twinsRig.update(dt, this.elapsed);
     this.companions3D.update(dt, this.elapsed);
     this.secretCats.update(dt, this.elapsed);
 
     // 4. Render WebGPU / WebGL2 Frame
     this.rendererBundle?.renderFrame(this.scene, this.camera);
 
-    // 5. Project 3D-to-2D World Bubbles via translate3d
+    // 5. Project 3D-to-2D World Bubbles via Zero-GC translate3d
     if (this.phase === 'playing') {
       this.emitProjections();
     }
@@ -1805,58 +2616,142 @@ export class GameEngine {
     }
   }
 
-  private projectWorldPoint(
-    worldPos: THREE.Vector3,
-    rect: DOMRect
-  ): { x: number; y: number; visible: boolean } {
+  private projectWorldPoint(worldPos: THREE.Vector3, rect: DOMRect): { x: number; y: number; visible: boolean } {
     this.camera.getWorldDirection(this._camForward);
     this._toTarget.subVectors(worldPos, this.camera.position);
     const dot = this._toTarget.dot(this._camForward);
     if (dot <= 0.15) {
-      return { x: -999, y: -999, visible: false };
+      this._projResult.x = -999;
+      this._projResult.y = -999;
+      this._projResult.visible = false;
+      return this._projResult;
     }
-    this._projVec.copy(worldPos).project(this.camera);
+    this._projVec2.copy(worldPos).project(this.camera);
     const inFrustum =
-      this._projVec.z >= -1 &&
-      this._projVec.z <= 1 &&
-      this._projVec.x >= -1.08 &&
-      this._projVec.x <= 1.08 &&
-      this._projVec.y >= -1.08 &&
-      this._projVec.y <= 1.08;
-    const x = (this._projVec.x * 0.5 + 0.5) * rect.width;
-    const y = (-this._projVec.y * 0.5 + 0.5) * rect.height;
-    return { x, y, visible: inFrustum };
+      this._projVec2.z >= -1 &&
+      this._projVec2.z <= 1 &&
+      this._projVec2.x >= -1.08 &&
+      this._projVec2.x <= 1.08 &&
+      this._projVec2.y >= -1.08 &&
+      this._projVec2.y <= 1.08;
+    this._projResult.x = (this._projVec2.x * 0.5 + 0.5) * rect.width;
+    this._projResult.y = (-this._projVec2.y * 0.5 + 0.5) * rect.height;
+    this._projResult.visible = inFrustum;
+    return this._projResult;
   }
 
   private emitProjections(): void {
     const rect = this.canvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
-    const bubbles: ProjectedBubble[] = [];
+    const bubbles = this._bubbleBuffer;
+    bubbles.length = 0;
 
-    // Active Customer Head Order Bubble
-    const cust = this.customerQueue.getActiveSnapshot();
-    if (cust && this.customerQueue.getHeadWorldPosition(this._projVec)) {
-      const p = this.projectWorldPoint(this._projVec, rect);
-      if (p.visible) {
+    // 1. Stage 4 Salamancafe Twins Monochrome Icon-Only Dual-Sync Bubbles
+    if (this.twinsPhase === 'waiting') {
+      const twinIcons = ['ico-coffee-bean', 'ico-flask-boiling', 'ico-blue-crystal'];
+      this.twinsRig.leftHeadPos(this._projVec);
+      const pL = this.projectWorldPoint(this._projVec, rect);
+      if (pL.visible) {
         bubbles.push({
-          id: 'customer-bubble',
-          kind: 'customer',
-          x: p.x,
-          y: p.y,
+          id: 'twins-left-bubble',
+          kind: 'twins',
+          x: pL.x,
+          y: pL.y,
           visible: true,
-          title: cust.name,
-          subtitle: cust.recipeName,
-          patience: cust.patience,
-          accent: cust.isBoss ? '#EF4444' : cust.isRare ? '#00E5FF' : '#F59E0B',
-          icons: cust.stepIcons,
-          badge: cust.forbidsChiliP ? 'NO CHILI-P' : cust.wantsEdible ? '+ EDIBLE' : undefined,
+          title: 'LEONEL',
+          subtitle: this.twinsCupsServed >= 1 ? 'SERVED' : '80%+ PURE',
+          accent: '#E2E8F0',
+          icons: twinIcons,
+          badge: this.twinsCupsServed >= 1 ? 'READY' : 'SYNC 1',
+          iconOnly: true,
+          monochrome: true,
+          syncTimer: this.twinsCupsServed === 1 ? this.twinsSyncRemaining : undefined,
+        });
+      }
+      this.twinsRig.rightHeadPos(this._projVec);
+      const pR = this.projectWorldPoint(this._projVec, rect);
+      if (pR.visible) {
+        bubbles.push({
+          id: 'twins-right-bubble',
+          kind: 'twins',
+          x: pR.x,
+          y: pR.y,
+          visible: true,
+          title: 'MARCO',
+          subtitle: this.twinsCupsServed === 1 ? `${this.twinsSyncRemaining.toFixed(1)}s` : '80%+ PURE',
+          accent: '#E2E8F0',
+          icons: twinIcons,
+          badge: this.twinsCupsServed === 1 ? `${this.twinsSyncRemaining.toFixed(1)}s` : 'SYNC 2',
+          iconOnly: true,
+          monochrome: true,
+          syncTimer: this.twinsCupsServed === 1 ? this.twinsSyncRemaining : undefined,
+        });
+      }
+    } else if (this.janeVisitRemaining > 0) {
+      // 2. Stage 3 Jane Margo-latte Visit Bubble
+      this._projVec.copy(this.janeRig.group.position);
+      this._projVec.y += 1.92;
+      const pJ = this.projectWorldPoint(this._projVec, rect);
+      if (pJ.visible) {
+        bubbles.push({
+          id: 'jane-bubble',
+          kind: 'customer',
+          x: pJ.x,
+          y: pJ.y,
+          visible: true,
+          title: 'Jane Margo-latte',
+          subtitle: 'Clean Cup >=65%',
+          patience: (this.janeVisitRemaining / 26) * 100,
+          accent: '#C084FC',
+          icons: ['ico-coffee-bean', 'ico-flask-boiling', 'ico-milk-pitcher'],
+          badge: `${Math.ceil(this.janeVisitRemaining)}s`,
+        });
+      }
+    } else {
+      // 3. Active Customer Head Order Bubble
+      const cust = this.customerQueue.getActiveSnapshot();
+      if (cust && this.customerQueue.getHeadWorldPosition(this._projVec)) {
+        const p = this.projectWorldPoint(this._projVec, rect);
+        if (p.visible) {
+          bubbles.push({
+            id: 'customer-bubble',
+            kind: 'customer',
+            x: p.x,
+            y: p.y,
+            visible: true,
+            title: cust.name,
+            subtitle: cust.recipeName,
+            patience: cust.patience,
+            accent: cust.isBoss ? '#EF4444' : cust.isRare ? '#00E5FF' : '#F59E0B',
+            icons: cust.stepIcons,
+            badge: cust.forbidsChiliP ? 'NO CHILI-P' : cust.wantsEdible ? '+ EDIBLE' : undefined,
+          });
+        }
+      }
+    }
+
+    // 4. ASAC Hank Spot Check World Tag
+    if (this.deaManager.isActive()) {
+      this.deaManager.getHankHeadWorldPosition(this._projVec);
+      const pH = this.projectWorldPoint(this._projVec, rect);
+      if (pH.visible) {
+        bubbles.push({
+          id: 'hank-bubble',
+          kind: 'rival',
+          x: pH.x,
+          y: pH.y,
+          visible: true,
+          title: 'ASAC Hank',
+          subtitle: this.isBlueSyrupExposed() ? 'STASH BLUE [X]!' : 'Contraband Clear',
+          accent: this.isBlueSyrupExposed() ? '#EF4444' : '#10B981',
+          badge: `${Math.ceil(this.deaManager.getRemainingSec())}s`,
         });
       }
     }
 
-    // Street Runner Bulk Thermos Bubble
+    // 5. Street Runner Bulk Thermos Bubble (only when Twins aren't occupying window)
     const runner = this.streetRunners.getSnapshot();
-    if (runner.active && this.streetRunners.getHeadWorldPosition(this._projVec)) {
+    if (runner.active && this.twinsPhase === 'hidden' && this.streetRunners.getHeadWorldPosition(this._projVec)) {
       const p = this.projectWorldPoint(this._projVec, rect);
       if (p.visible) {
         bubbles.push({
@@ -1866,14 +2761,14 @@ export class GameEngine {
           y: p.y,
           visible: true,
           title: runner.name,
-          subtitle: `Thermos ${runner.thermosesFilled}/${runner.thermosesNeeded} (+${runner.turfReward.toFixed(1)}% Turf)`,
+          subtitle: `Thermos ${runner.thermosesFilled}/${runner.thermosesNeeded}`,
           accent: '#00E5FF',
           badge: `${runner.timeRemaining}s`,
         });
       }
     }
 
-    // Desert Sprout Easter Egg indicator
+    // 6. Desert Sprout Easter Egg indicator
     if (this.desertSproutActive) {
       this._projVec.copy(this.secretCats.desertSproutGroup.position);
       this._projVec.y += 0.65;
@@ -1892,28 +2787,120 @@ export class GameEngine {
       }
     }
 
-    // Stage 1 Krazy Cake Rival Competition Status Bubble (when promo or queue active)
-    if (this.save.currentStage === 1 && (this.rivalTraffic.isPromoActive() || this.rivalTraffic.getQueueLength() > 0)) {
-      const p = this.projectWorldPoint(this.rivalTraffic.getBubbleAnchorWorld(), rect);
-      if (p.visible) {
-        const qLen = this.rivalTraffic.getQueueLength();
-        const promo = this.rivalTraffic.isPromoActive();
-        bubbles.push({
-          id: 'rival-krazy-bubble',
-          kind: 'rival',
-          x: p.x,
-          y: p.y,
-          visible: true,
-          title: 'Krazy Cake',
-          subtitle: promo ? '$1 Donut Flash Sale' : `${qLen} ${qLen === 1 ? 'shopper' : 'shoppers'} in line`,
-          accent: promo ? '#EF4444' : '#F59E0B',
-          badge: promo ? 'PROMO' : `QUEUE ${qLen}`,
-        });
-      }
-    }
+    // Note: Permanent Stage 1 Krazy Cake world bubble intentionally removed per HUD declutter;
+    // live Krazy Line telemetry lives cleanly in the compact top-left card.
 
     const laidOut = resolveBubbleOverlaps(bubbles, rect.width, rect.height);
     this.callbacks.onProjections(laidOut);
+  }
+
+  private computeActiveThreatBanner(): ThreatBannerSnapshot | null {
+    if (this.twinsPhase === 'waiting' || this.twinsPhase === 'approaching') {
+      return {
+        id: 'twins-ambush',
+        title: this.twinsCupsServed === 1 ? 'TWINS 5s SYNC' : 'SALAMANCAFE TWINS',
+        detail:
+          this.twinsCupsServed === 1
+            ? 'Serve Cup 2/2 (>=80%, No Chili-P)'
+            : '2 Identical >=80% Cups · Zero Chili-P',
+        accent: '#E2E8F0',
+        iconId: 'ico-skull',
+        remainingSec:
+          this.twinsCupsServed === 1
+            ? Math.ceil(this.twinsSyncRemaining)
+            : Math.ceil(this.twinsWaitPatience),
+      };
+    }
+    if (this.burnerPhoneCountdown > 0) {
+      return {
+        id: 'burner-phone',
+        title: this.burnerPhoneAnswered ? '1 MINUTE' : 'BURNER PHONE [B]',
+        detail: this.burnerPhoneAnswered ? 'Twins Inbound — Prep 2 Pure Cups' : 'Answer Flip-Phone Warning',
+        accent: '#EF4444',
+        iconId: 'ico-phone-incoming',
+        remainingSec: Math.ceil(this.burnerPhoneCountdown),
+      };
+    }
+    if (this.deaManager.isActive()) {
+      const exposed = this.isBlueSyrupExposed();
+      return {
+        id: 'dea-check',
+        title: 'DEA SPOT CHECK',
+        detail: exposed ? 'STASH BLUE SYRUP [X] NOW!' : 'Contraband Stashed — Stay Clean',
+        accent: exposed ? '#EF4444' : '#10B981',
+        iconId: 'ico-shield-warning',
+        remainingSec: Math.ceil(this.deaManager.getRemainingSec()),
+      };
+    }
+    if (this.tucoBanner) {
+      return {
+        id: 'tuco-test',
+        title: 'TUCO TASTE TEST',
+        detail: this.tucoBanner,
+        accent: '#EF4444',
+        iconId: 'ico-bolt',
+      };
+    }
+    if (this.bellRushRemaining > 0) {
+      return {
+        id: 'bell-rush',
+        title: 'TIO BELL RUSH',
+        detail: '2x Withdrawal · Cortado +50% Boil',
+        accent: '#F59E0B',
+        iconId: 'ico-bell-ringing',
+        remainingSec: Math.ceil(this.bellRushRemaining),
+      };
+    }
+    if (this.janeVisitRemaining > 0) {
+      return {
+        id: 'jane-visit',
+        title: 'JANE VISITING',
+        detail: 'Serve >=65% Cup for Gothic Latte Art',
+        accent: '#C084FC',
+        iconId: 'ico-sparkle',
+        remainingSec: Math.ceil(this.janeVisitRemaining),
+      };
+    }
+    if (this.boilerDebuffRemaining > 0) {
+      return {
+        id: 'boiler-debuff',
+        title: 'CRACKED VALVE',
+        detail: '-30% Boiler Heating Speed',
+        accent: '#F59E0B',
+        iconId: 'ico-flame',
+        remainingSec: Math.ceil(this.boilerDebuffRemaining),
+      };
+    }
+    if (this.hypeFrenzyRemaining > 0) {
+      return {
+        id: 'hype-frenzy',
+        title: 'TIGHT! HYPE FRENZY',
+        detail: '2x Tip Bonus Active',
+        accent: '#00E5FF',
+        iconId: 'ico-bolt',
+        remainingSec: Math.ceil(this.hypeFrenzyRemaining),
+      };
+    }
+    if (this.gothicLatteCupsLeft > 0) {
+      return {
+        id: 'gothic-buff',
+        title: 'GOTHIC LATTE ART',
+        detail: `+35% Tips · -25% Decay (${this.gothicLatteCupsLeft} cups)`,
+        accent: '#C084FC',
+        iconId: 'ico-sparkle',
+      };
+    }
+    if (this.withdrawalFrozenRemaining > 0) {
+      return {
+        id: 'ricin-freeze',
+        title: 'RICIN-AMON CALM',
+        detail: 'Customer Withdrawal Frozen',
+        accent: '#FF8F00',
+        iconId: 'ico-flask',
+        remainingSec: Math.ceil(this.withdrawalFrozenRemaining),
+      };
+    }
+    return null;
   }
 
   emitSnapshot(): void {
@@ -1935,6 +2922,8 @@ export class GameEngine {
       inventory: this.save.inventory,
       unlockedItems: this.save.unlockedItems,
       runnerActive: this.streetRunners.isActive(),
+      blueSyrupStashed: this.blueSyrupStashed,
+      bellRushActive: this.bellRushRemaining > 0,
     });
 
     const snap: GameSnapshot = {
@@ -1972,6 +2961,7 @@ export class GameEngine {
       companions: [...this.save.companions],
       freeplayMode: this.save.freeplayMode,
       part1Completed: this.save.part1Completed,
+      part2Completed: this.save.part2Completed,
       highestUnlockedStage: this.save.highestUnlockedStage,
       turfByStage: { ...this.save.turfByStage },
       activeStereoStation: this.save.activeStereoStation,
@@ -1985,7 +2975,12 @@ export class GameEngine {
       stats: { ...this.save.stats },
       settings: { ...this.save.settings },
       usedDevTools: this.save.usedDevTools,
-      jesseStatus: this.jesseController.getStatusLabel(),
+      jesseStatus:
+        this.janeVisitRemaining > 0
+          ? 'Distracted (Jane)'
+          : this.jesseSlowedByJane
+            ? 'Slowed (-50%)'
+            : this.jesseController.getStatusLabel(),
       jesseAutoPrep: this.save.settings.jesseAutoPrep,
       cabPeekActive: this.freeRoam.isCabPeekActive(),
       fanSpinning: this.rv.isFanSpinning(),
@@ -1996,6 +2991,31 @@ export class GameEngine {
       nextStepStation: advice.nextStation,
       nextStepLabel: advice.actionLabel,
       boilerZone: advice.boilerZone,
+      deaHeat: Math.round(this.save.deaHeat * 10) / 10,
+      deaTierLabel: BalanceEngine.getDeaTierLabel(this.save.deaHeat),
+      blueSyrupStashed: this.blueSyrupStashed,
+      hankSpotCheckRemaining: Math.ceil(this.deaManager.getRemainingSec()),
+      bellRushRemaining: Math.ceil(this.bellRushRemaining),
+      janeActive: this.janeVisitRemaining > 0,
+      janeTimeRemaining: Math.ceil(this.janeVisitRemaining),
+      gothicLatteBuffCups: this.gothicLatteCupsLeft,
+      jesseSlowedByJane: this.jesseSlowedByJane,
+      burnerPhoneRinging: this.burnerPhoneCountdown > 0 && !this.burnerPhoneAnswered,
+      burnerPhoneCountdown: Math.ceil(this.burnerPhoneCountdown),
+      twinsAmbushPhase:
+        this.twinsPhase === 'axe_slam'
+          ? 'axe'
+          : this.twinsPhase === 'waiting' || this.twinsPhase === 'approaching'
+            ? 'active'
+            : this.burnerPhoneCountdown > 0
+              ? 'prep'
+              : 'idle',
+      twinsPrepRemaining: Math.ceil(this.burnerPhoneCountdown),
+      twinsSyncRemaining: Math.round(this.twinsSyncRemaining * 10) / 10,
+      twinsFirstServed: this.twinsCupsServed === 1,
+      twinsIcons: ['ico-coffee-bean', 'ico-flame', 'ico-blue-crystal', 'ico-cup'],
+      activeThreatBanner: this.computeActiveThreatBanner(),
+      lowFpsWarning: this.fpsMonitor.isLowFpsWarning(),
       fps: this.fpsMonitor.getFps(),
       rendererBackend: this.rendererBundle?.backendName ?? 'WebGL2',
     };
@@ -2019,9 +3039,15 @@ export class GameEngine {
     this.bunsen.dispose();
     this.pipette.dispose();
     this.edibles.dispose();
+    this.floorboardStash.dispose();
+    this.burnerPhone.dispose();
+    this.deaManager.dispose();
     this.walterRig.dispose();
     this.jesseRig.dispose();
     this.krazyRig.dispose();
+    this.tioRig.dispose();
+    this.janeRig.dispose();
+    this.twinsRig.dispose();
     this.rivalTraffic.dispose();
     this.lowriderRig.dispose();
     this.companions3D.dispose();

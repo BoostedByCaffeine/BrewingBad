@@ -80,6 +80,10 @@ export class WorldComposer {
     this.scene.add(this.hemiLight);
   }
 
+  getSunLight(): THREE.DirectionalLight {
+    return this.sunLight;
+  }
+
   setShadowMapSize(size: number): void {
     if (this.sunLight.shadow.mapSize.x !== size) {
       this.sunLight.shadow.mapSize.set(size, size);

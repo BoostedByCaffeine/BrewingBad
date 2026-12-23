@@ -1,7 +1,7 @@
 import type { PantryInventory } from '../types';
 
 export interface IngredientSpec {
-  id: keyof PantryInventory | 'ricin_amon' | 'stevia_packets';
+  id: keyof PantryInventory | 'stevia_packets';
   name: string;
   category: 'beans_dairy' | 'reagents' | 'edibles';
   iconId: string;
@@ -230,19 +230,19 @@ export const INGREDIENTS: IngredientSpec[] = [
     id: 'ricin_amon',
     name: 'Ricin-amon Dust',
     category: 'reagents',
-    iconId: 'ico-skull',
+    iconId: 'ico-sparkle',
     unlockPart: 2,
     unlockStage: 3,
-    purityBase: 0,
+    purityBase: 4,
     purityCap: 99.1,
     heatDelta: 1.5,
     restockCost: 65,
     restockAmount: 10,
     maxStock: 20,
-    unlockCost: 420,
+    unlockCost: 260,
     contraband: true,
-    description: 'Coming in Part 2 (v1.2). Freezes customer withdrawal timer for 20s.',
-    accentColor: '#F59E0B',
+    description: 'Amber spice catalyst (+1.5 Heat). Freezes customer withdrawal timer for 20s; key to Tio Cortado.',
+    accentColor: '#FF8F00',
   },
   {
     id: 'stevia_packets',
@@ -278,6 +278,7 @@ export const INITIAL_INVENTORY: PantryInventory = {
   soy_milk: 10,
   chili_p: 16,
   blue_syrup: 0,
+  ricin_amon: 0,
   chili_brownie: 8,
   crustless_sandwich: 0,
 };

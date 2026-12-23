@@ -1,14 +1,14 @@
 import type { RecipeId } from '../types';
 
 export interface RecipeSpec {
-  id: RecipeId | 'tio_cortado' | 'hamlindigo_pourover' | 'lydia_drip';
+  id: RecipeId | 'hamlindigo_pourover' | 'lydia_drip';
   name: string;
   part: number;
   unlockStage: number;
   basePayout: number;
   hook: string;
   requiresMilk: boolean;
-  requiresReagent: 'none' | 'chili_p' | 'blue_syrup';
+  requiresReagent: 'none' | 'chili_p' | 'blue_syrup' | 'ricin_amon';
   recommendedDrops: number;
   forbidsChiliP: boolean;
   doubleShot: boolean;
@@ -117,25 +117,26 @@ export const RECIPES: RecipeSpec[] = [
     ],
     accentColor: '#38BDF8',
   },
-  // Future expansion previews
+  // Part 2 Stage 3 Signature
   {
     id: 'tio_cortado',
     name: "Tio's Triple-Ding Cortado",
     part: 2,
     unlockStage: 3,
     basePayout: 32,
-    hook: 'Coming in Part 2 (v1.2). Brews 50% faster during Bell Rush.',
+    hook: 'Brews 50% faster during Tio Bell Rush; freezes withdrawal 20s and satisfies Jane.',
     requiresMilk: true,
-    requiresReagent: 'none',
+    requiresReagent: 'ricin_amon',
     recommendedDrops: 1,
     forbidsChiliP: true,
     doubleShot: true,
     steps: [
-      { label: 'Cartel Reserve 3x', iconId: 'ico-coffee-bean' },
+      { label: 'Cartel Reserve', iconId: 'ico-coffee-bean' },
+      { label: 'Boil 94C', iconId: 'ico-flame' },
       { label: 'Half-and-Half', iconId: 'ico-milk' },
-      { label: 'Ricin-amon Dust', iconId: 'ico-skull' },
+      { label: 'Ricin-amon Dust', iconId: 'ico-sparkle' },
     ],
-    accentColor: '#F59E0B',
+    accentColor: '#FF8F00',
   },
   {
     id: 'hamlindigo_pourover',

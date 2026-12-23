@@ -12,6 +12,7 @@ import {
 import { clampRVPlayerPosition, computeYawPitchToTarget, RV_WALK_LIMITS } from '../core/rvWalkBounds';
 import { getHudExclusionRects, resolveBubbleOverlaps } from '../../ui/bubbleLayout';
 import { classifyBoilerZone, computeBoilerHeatRate, computeNextBrewStep } from './brewAdvisor';
+import { applyDevFullUnlock, isSecretUnlockCodeMatch, sha256Hex } from '../core/devSecretUnlock';
 import type { ActiveCustomerSnapshot, CupDraft, ProjectedBubble } from '../types';
 
 test('BalanceEngine payout multiplier checkpoints match specification', () => {
@@ -163,16 +164,24 @@ test('EventDirector enforces single-interrupt lockout and 35s global cooldown', 
   assert.equal(fired[1], 'BELL_RUSH');
 });
 
-test('SaveManager preserves forward-compatible v1->v4 keys', () => {
+test('SaveManager preserves forward-compatible v1->v4 keys and auto-unlocks Stage 3 for Part 1 finishers', () => {
   const defaults = createDefaultSave();
-  const migrated = SaveManager.migrate({ cash: 500, usedDevTools: true }, defaults);
-  assert.equal(migrated.saveVersion, 1);
+  const migrated = SaveManager.migrate({ saveVersion: 1, cash: 500, usedDevTools: true }, defaults);
+  assert.equal(migrated.saveVersion, 2);
   assert.equal(migrated.cash, 500);
   assert.equal(migrated.usedDevTools, true);
   assert.equal(migrated.deaHeat, 0);
   assert.equal(migrated.hasCarWash, false);
   assert.equal(migrated.hasHuell, false);
   assert.equal(migrated.hasEspressoTurret, false);
+
+  const part1Finisher = SaveManager.migrate(
+    { saveVersion: 1, part1Completed: true, highestUnlockedStage: 2, cash: 920 },
+    defaults
+  );
+  assert.equal(part1Finisher.saveVersion, 2);
+  assert.equal(part1Finisher.highestUnlockedStage, 3);
+  assert.equal(part1Finisher.cash, 920);
 });
 
 test('Jesse AI assists grind after grace period, respects Auto-Prep toggle, and never interrupts active Bunsen', () => {
@@ -366,28 +375,30 @@ test('RV free-roam walk bounds clamp player inside cabin and clear of right serv
   assert.ok(Math.abs(forwardLook.pitch) < 1e-4);
 });
 
-test('Smart 2D bubble layout separates colliding customer, runner, rival, and sprout cards cleanly', () => {
+test('Smart 2D bubble layout separates colliding customer, runner, twins, rival, and sprout cards cleanly', () => {
   const colliding: ProjectedBubble[] = [
     { id: 'c', kind: 'customer', x: 960, y: 310, visible: true, title: 'Dusty Ray', subtitle: 'Chili-P Drip' },
     { id: 'r', kind: 'runner', x: 970, y: 315, visible: true, title: 'Skinny Latte', subtitle: 'Thermos 0/3' },
+    { id: 't', kind: 'twins', x: 962, y: 311, visible: true, title: '', iconOnly: true, monochrome: true },
     { id: 'k', kind: 'rival', x: 965, y: 312, visible: true, title: 'Krazy Cake', subtitle: '$1 Promo' },
     { id: 's', kind: 'sprout', x: 968, y: 318, visible: true, title: 'Desert Sprout', subtitle: 'Click flower' },
   ];
 
   const resolved = resolveBubbleOverlaps(colliding, 1440, 900);
   const sizes: Record<ProjectedBubble['kind'], { w: number; h: number }> = {
-    customer: { w: 236, h: 108 },
-    runner: { w: 224, h: 78 },
-    rival: { w: 210, h: 72 },
-    sprout: { w: 176, h: 66 },
-    empty: { w: 160, h: 56 },
+    twins: { w: 176, h: 66 },
+    customer: { w: 196, h: 86 },
+    runner: { w: 186, h: 64 },
+    rival: { w: 180, h: 60 },
+    sprout: { w: 152, h: 52 },
+    empty: { w: 144, h: 48 },
   };
 
   for (let i = 0; i < resolved.length; i++) {
     const a = resolved[i];
     const sa = sizes[a.kind];
-    assert.ok(a.x - sa.w / 2 >= 20 && a.x + sa.w / 2 <= 1420);
-    assert.ok(a.y - sa.h >= 100 && a.y <= 730);
+    assert.ok(a.x - sa.w / 2 >= 16 && a.x + sa.w / 2 <= 1424);
+    assert.ok(a.y - sa.h >= 88 && a.y <= 766);
     for (let j = i + 1; j < resolved.length; j++) {
       const b = resolved[j];
       const sb = sizes[b.kind];
@@ -398,7 +409,7 @@ test('Smart 2D bubble layout separates colliding customer, runner, rival, and sp
   }
 });
 
-test('Bubble layout pushes projected cards completely clear of top-left and top-right HUD panels', () => {
+test('Bubble layout pushes projected cards completely clear of top-left, top-center, and top-right HUD panels', () => {
   const vw = 1440;
   const vh = 900;
   const trapped: ProjectedBubble[] = [
@@ -409,11 +420,12 @@ test('Bubble layout pushes projected cards completely clear of top-left and top-
   const resolved = resolveBubbleOverlaps(trapped, vw, vh);
   const exclusions = getHudExclusionRects(vw);
   const sizes: Record<ProjectedBubble['kind'], { w: number; h: number }> = {
-    customer: { w: 236, h: 108 },
-    runner: { w: 224, h: 78 },
-    rival: { w: 210, h: 72 },
-    sprout: { w: 176, h: 66 },
-    empty: { w: 160, h: 56 },
+    twins: { w: 176, h: 66 },
+    customer: { w: 196, h: 86 },
+    runner: { w: 186, h: 64 },
+    rival: { w: 180, h: 60 },
+    sprout: { w: 152, h: 52 },
+    empty: { w: 144, h: 48 },
   };
 
   for (const b of resolved) {
@@ -595,6 +607,173 @@ test('RV rear lab aisle clamps X clear of shelves, mini-fridge, and camper bunk'
   const rearWall = clampRVPlayerPosition(0, 4.0);
   assert.equal(rearWall.z, RV_WALK_LIMITS.maxZ);
 });
+
+test('Part 2 DEA Heat tiers, overnight -8.0 decay, and 100% RV Impound math', () => {
+  assert.equal(BalanceEngine.getDeaTierLabel(0), 'SAFE');
+  assert.equal(BalanceEngine.getDeaTierLabel(25), 'SUV');
+  assert.equal(BalanceEngine.getDeaTierLabel(50), 'SPOT CHECK');
+  assert.equal(BalanceEngine.getDeaTierLabel(75), 'STAKEOUT');
+  assert.equal(BalanceEngine.getDeaTierLabel(100), 'IMPOUND');
+
+  assert.equal(BalanceEngine.applyOvernightHeatDecay(34.5), 26.5);
+  assert.equal(BalanceEngine.applyOvernightHeatDecay(5.0), 0);
+
+  const impoundStandard = BalanceEngine.calculateImpoundResult(800, false);
+  assert.equal(impoundStandard.seizedCash, 400);
+  assert.equal(impoundStandard.remainingCash, 400);
+  assert.equal(impoundStandard.resetHeat, 40);
+
+  const impoundWithHuell = BalanceEngine.calculateImpoundResult(800, true);
+  assert.equal(impoundWithHuell.seizedCash, 200);
+  assert.equal(impoundWithHuell.remainingCash, 600);
+  assert.equal(impoundWithHuell.resetHeat, 40);
+});
+
+test('Part 2 ASAC Hank Spot Check pass/fail and Junkyard Stray Cat +5s bonus', () => {
+  assert.equal(BalanceEngine.getHankSpotCheckDuration([]), 25);
+  assert.equal(BalanceEngine.getHankSpotCheckDuration(['junkyard_cat']), 30);
+
+  const pass = BalanceEngine.calculateHankCheckOutcome(false);
+  assert.equal(pass.passed, true);
+  assert.equal(pass.cashPenalty, 0);
+  assert.equal(pass.turfPenalty, 0);
+
+  const bust = BalanceEngine.calculateHankCheckOutcome(true);
+  assert.equal(bust.passed, false);
+  assert.equal(bust.cashPenalty, 250);
+  assert.equal(bust.turfPenalty, 15.0);
+});
+
+test('Part 2 Tio Bell Rush 2x decay, Gothic Latte -25% decay/+35% tips, and Ricin-amon freeze', () => {
+  const baseDecay = BalanceEngine.calculateWithdrawalDecayRate(2.0, [], false);
+  const bellDecay = BalanceEngine.calculateWithdrawalDecayRate(2.0, [], false, { bellRushActive: true });
+  const gothicDecay = BalanceEngine.calculateWithdrawalDecayRate(2.0, [], false, { gothicLatteBuffActive: true });
+  const frozenDecay = BalanceEngine.calculateWithdrawalDecayRate(2.0, [], false, {
+    bellRushActive: true,
+    withdrawalFrozen: true,
+  });
+
+  assert.equal(bellDecay, baseDecay * 2);
+  assert.equal(gothicDecay, baseDecay * 0.75);
+  assert.equal(frozenDecay, 0);
+
+  const ricinCup: CupDraft = {
+    bean: 'cartel_reserve',
+    doubleShot: false,
+    water: 'distilled_h2o',
+    brewed: true,
+    brewTempC: 94,
+    burntSludge: false,
+    milk: 'whole_milk',
+    reagent: 'ricin_amon',
+    reagentDrops: 1,
+    edible: null,
+  };
+  const normalEval = BalanceEngine.calculateCup({
+    cup: ricinCup,
+    customer: null,
+    stageId: 3,
+    streak: 0,
+    companions: [],
+    hypeFrenzyActive: false,
+    deaHeat: 0,
+    gothicLatteBuffActive: false,
+  });
+  const gothicEval = BalanceEngine.calculateCup({
+    cup: ricinCup,
+    customer: null,
+    stageId: 3,
+    streak: 0,
+    companions: [],
+    hypeFrenzyActive: false,
+    deaHeat: 0,
+    gothicLatteBuffActive: true,
+  });
+  const suvHeatEval = BalanceEngine.calculateCup({
+    cup: ricinCup,
+    customer: null,
+    stageId: 3,
+    streak: 0,
+    companions: [],
+    hypeFrenzyActive: false,
+    deaHeat: 35,
+    gothicLatteBuffActive: false,
+  });
+
+  assert.equal(normalEval.freezesWithdrawal, true);
+  assert.ok(gothicEval.tipBonus > normalEval.tipBonus);
+  assert.ok(suvHeatEval.tipBonus <= normalEval.tipBonus);
+});
+
+test('Part 2 Salamancafe Twins 5.0s dual-sync pass and Tamper-Axe failure', () => {
+  const synced = BalanceEngine.evaluateTwinsDualSync({
+    firstCupPurity: 88,
+    secondCupPurity: 92,
+    elapsedBetweenCupsSec: 4.2,
+    hadChiliP: false,
+    hadBurnt: false,
+  });
+  assert.equal(synced.passed, true);
+  assert.equal(synced.cashReward, 220);
+  assert.equal(synced.turfDelta, 12.0);
+  assert.equal(synced.wipesQueue, false);
+
+  const tooSlow = BalanceEngine.evaluateTwinsDualSync({
+    firstCupPurity: 90,
+    secondCupPurity: 90,
+    elapsedBetweenCupsSec: 5.4,
+    hadChiliP: false,
+    hadBurnt: false,
+  });
+  assert.equal(tooSlow.passed, false);
+  assert.equal(tooSlow.turfDelta, -12.0);
+  assert.equal(tooSlow.wipesQueue, true);
+
+  const chiliPenalty = BalanceEngine.evaluateTwinsDualSync({
+    firstCupPurity: 90,
+    secondCupPurity: 90,
+    elapsedBetweenCupsSec: 2.0,
+    hadChiliP: true,
+    hadBurnt: false,
+  });
+  assert.equal(chiliPenalty.passed, false);
+  assert.equal(chiliPenalty.wipesQueue, true);
+});
+
+test('Secret developer cheat verifier matches exact salted SHA-256 code and unlocks full sandbox', () => {
+  // Known NIST SHA-256 test vector check
+  assert.equal(
+    sha256Hex('abc'),
+    'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
+  );
+
+  const secret = ['BBC', '991', 'PURE'].join('');
+  assert.equal(isSecretUnlockCodeMatch(secret), true);
+  assert.equal(isSecretUnlockCodeMatch(`WASD${secret.toLowerCase()}`), true);
+  assert.equal(isSecretUnlockCodeMatch('BBC991PURX'), false);
+  assert.equal(isSecretUnlockCodeMatch('HEISENBREW'), false);
+  assert.equal(isSecretUnlockCodeMatch('SHORT'), false);
+
+  const fresh = createDefaultSave();
+  const unlocked = applyDevFullUnlock(fresh);
+  assert.equal(unlocked.highestUnlockedStage, 4);
+  assert.equal(unlocked.freeplayMode, true);
+  assert.equal(unlocked.part1Completed, true);
+  assert.equal(unlocked.part2Completed, true);
+  assert.equal(unlocked.usedDevTools, true);
+  assert.equal(unlocked.cash, 5000);
+  assert.equal(unlocked.turfByStage[1], 100);
+  assert.equal(unlocked.turfByStage[2], 100);
+  assert.equal(unlocked.turfByStage[3], 100);
+  assert.equal(unlocked.turfByStage[4], 100);
+  assert.equal(unlocked.companions.length, 5);
+  assert.ok(unlocked.unlockedItems.includes('blue_syrup'));
+  assert.ok(unlocked.unlockedItems.includes('ricin_amon'));
+  assert.ok(unlocked.unlockedItems.includes('madrigal_origin'));
+  assert.equal(unlocked.inventory.blue_syrup, 30);
+  assert.equal(unlocked.inventory.ricin_amon, 20);
+});
+
 
 
 

@@ -327,6 +327,9 @@ export function createWalterRoastHands(): WalterRig {
       if (reagent === 'chili_p') {
         pipLiquidMat.color.setHex(0xef4444);
         pipLiquidMat.emissive.setHex(0xdc2626);
+      } else if (reagent === 'ricin_amon') {
+        pipLiquidMat.color.setHex(0xf59e0b);
+        pipLiquidMat.emissive.setHex(0xd97706);
       } else {
         pipLiquidMat.color.setHex(0x00e5ff);
         pipLiquidMat.emissive.setHex(0x00e5ff);

@@ -5,12 +5,13 @@ const STORAGE_KEY = 'brewing_bad_save_v1';
 
 export function createDefaultSave(): SaveDataV1 {
   return {
-    saveVersion: 1,
+    saveVersion: 2,
     cash: 110,
     currentStage: 1,
     highestUnlockedStage: 1,
     freeplayMode: false,
     part1Completed: false,
+    part2Completed: false,
     shiftNumber: 1,
     turfByStage: {
       1: 0,
@@ -34,6 +35,9 @@ export function createDefaultSave(): SaveDataV1 {
       bestStreak: 0,
       tucoTestsPassed: 0,
       secretNpcsServed: 0,
+      hankChecksPassed: 0,
+      twinsSyncPassed: 0,
+      janeVisitsServed: 0,
     },
     settings: {
       graphicsPreset: 'HIGH',
@@ -45,8 +49,9 @@ export function createDefaultSave(): SaveDataV1 {
       vignetteEnabled: true,
       walterOutfit: 'hazmat',
       jesseAutoPrep: true,
+      hapticsEnabled: true,
     },
-    // Forward-compatible keys for Part 2-4 migrations (v1 -> v4)
+    // Forward-compatible keys for Parts 2-4 migrations (v1 -> v4)
     deaHeat: 0,
     hasCarWash: false,
     hasHuell: false,
@@ -78,15 +83,34 @@ export class SaveManager {
     }
   }
 
+  /**
+   * Migrates v1 -> v2 saves seamlessly while preserving v1->v4 forward-compatible keys.
+   * Players who already conquered Stage 2 (part1Completed or Stage 2 turf >= 100%) automatically unlock Stage 3.
+   */
   static migrate(parsed: Partial<SaveDataV1>, defaults: SaveDataV1): SaveDataV1 {
+    const turfByStage: Record<number, number> = {
+      ...defaults.turfByStage,
+      ...(parsed.turfByStage ?? {}),
+    };
+    const part1Done = Boolean(parsed.part1Completed || (turfByStage[2] ?? 0) >= 100);
+    const part2Done = Boolean(parsed.part2Completed || (turfByStage[4] ?? 0) >= 100);
+    let highestUnlocked = parsed.highestUnlockedStage ?? defaults.highestUnlockedStage;
+    if (part1Done && highestUnlocked < 3) {
+      highestUnlocked = 3;
+    }
+    if ((turfByStage[3] ?? 0) >= 100 && highestUnlocked < 4) {
+      highestUnlocked = 4;
+    }
+
     return {
       ...defaults,
       ...parsed,
-      saveVersion: 1,
-      turfByStage: {
-        ...defaults.turfByStage,
-        ...(parsed.turfByStage ?? {}),
-      },
+      saveVersion: 2,
+      part1Completed: part1Done,
+      part2Completed: part2Done,
+      highestUnlockedStage: highestUnlocked,
+      deaHeat: Math.max(0, Math.min(100, Number(parsed.deaHeat ?? defaults.deaHeat))),
+      turfByStage,
       inventory: {
         ...defaults.inventory,
         ...(parsed.inventory ?? {}),

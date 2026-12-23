@@ -26,6 +26,8 @@ export interface BrewAdvisorInput {
   inventory: PantryInventory;
   unlockedItems: string[];
   runnerActive: boolean;
+  blueSyrupStashed?: boolean;
+  bellRushActive?: boolean;
 }
 
 /**
@@ -49,14 +51,16 @@ export function classifyBoilerZone(
  * - Brisk climb from 72C -> sweetMin (8.8 C/s)
  * - Gentle tactile slowdown inside the sweet spot (5.4 C/s) for crisp 94.0C pulls
  * - Fair warning window before burning at 100C (7.2 C/s)
+ * - Tio's Triple-Ding Cortado brews 50% faster during Bell Rush!
  */
 export function computeBoilerHeatRate(
   tempC: number,
   sweetMin: number,
   sweetMax: number,
-  debuffActive: boolean
+  debuffActive: boolean,
+  bellRushCortadoBoost = false
 ): number {
-  const speedMult = debuffActive ? 0.72 : 1.0;
+  const speedMult = (debuffActive ? 0.72 : 1.0) * (bellRushCortadoBoost ? 1.5 : 1.0);
   let baseRate = 8.8;
   if (tempC >= sweetMin - 0.5 && tempC <= sweetMax + 0.5) {
     baseRate = 5.4;
@@ -81,6 +85,7 @@ export function computeNextBrewStep(input: BrewAdvisorInput): BrewAdvice {
     inventory,
     unlockedItems,
     runnerActive,
+    blueSyrupStashed = false,
   } = input;
 
   const boilerZone = classifyBoilerZone(boilerActive, boilerTempC, sweetMin, sweetMax);
@@ -166,11 +171,21 @@ export function computeNextBrewStep(input: BrewAdvisorInput): BrewAdvice {
       const hasBlueUnlocked = unlockedItems.includes('blue_syrup') && inventory.blue_syrup > 0;
       const neededDrops = Math.max(1, recipe.recommendedDrops);
       const currentBlueDrops = cup.reagent === 'blue_syrup' ? cup.reagentDrops : 0;
-      if (hasBlueUnlocked && currentBlueDrops < neededDrops) {
+      if (hasBlueUnlocked && !blueSyrupStashed && currentBlueDrops < neededDrops) {
         return {
           nextStation: 'pipette',
           actionLabel: `Add Blue Syrup (${currentBlueDrops + 1}/${neededDrops})`,
           recommendedReagent: 'blue_syrup',
+          boilerZone,
+        };
+      }
+    } else if (recipe.requiresReagent === 'ricin_amon') {
+      const hasRicinUnlocked = unlockedItems.includes('ricin_amon') && inventory.ricin_amon > 0;
+      if (hasRicinUnlocked && cup.reagent !== 'ricin_amon') {
+        return {
+          nextStation: 'pipette',
+          actionLabel: 'Add Ricin-amon',
+          recommendedReagent: 'ricin_amon',
           boilerZone,
         };
       }
