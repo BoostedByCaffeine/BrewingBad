@@ -298,22 +298,50 @@ export function createGoldLowriderRig(): GoldLowriderRig {
   const tireMat = new THREE.MeshStandardMaterial({ color: 0x141517, roughness: 0.92 });
   const whitewallMat = new THREE.MeshStandardMaterial({ color: 0xf7f6f1, roughness: 0.48 });
 
-  // Sculpted lower rocker chassis & fenders (slammed lowrider stance tucked over wheels)
-  const lowerHull = new THREE.Mesh(new THREE.BoxGeometry(1.94, 0.48, 4.72), goldPaint);
-  lowerHull.position.set(0, 0.5, 0);
+  // Sculpted 1964 Impala beveled lower hull with curved front/rear deck sweep & recessed wheel arches
+  const impalaShape = new THREE.Shape();
+  impalaShape.moveTo(-2.36, 0.30);
+  impalaShape.lineTo(-2.38, 0.68); // Crisp Impala rear fin tail
+  impalaShape.lineTo(-2.22, 0.78); // Long flat trunk deck
+  impalaShape.lineTo(-1.12, 0.82); // Rear glass cowl
+  impalaShape.lineTo(0.84, 0.82);  // Front cowl
+  impalaShape.lineTo(2.26, 0.76);  // Long swept hood
+  impalaShape.lineTo(2.38, 0.66);  // Front brow overhang
+  impalaShape.lineTo(2.36, 0.30);  // Chin valance
+  impalaShape.lineTo(1.86, 0.28);
+  impalaShape.lineTo(1.74, 0.54);  // Front wheel arch cutout
+  impalaShape.lineTo(1.18, 0.54);
+  impalaShape.lineTo(1.06, 0.26);
+  impalaShape.lineTo(-1.06, 0.26);
+  impalaShape.lineTo(-1.18, 0.50); // Rear skirted arch
+  impalaShape.lineTo(-1.74, 0.50);
+  impalaShape.lineTo(-1.86, 0.28);
+  impalaShape.closePath();
+
+  const lowerHullGeo = new THREE.ExtrudeGeometry(impalaShape, {
+    depth: 1.78,
+    bevelEnabled: true,
+    bevelThickness: 0.08,
+    bevelSize: 0.07,
+    bevelSegments: 3,
+  });
+  lowerHullGeo.translate(0, 0, -0.89);
+  lowerHullGeo.rotateY(-Math.PI / 2);
+  lowerHullGeo.computeVertexNormals();
+  const lowerHull = new THREE.Mesh(lowerHullGeo, goldPaint);
   lowerHull.castShadow = true;
   lowerHull.receiveShadow = true;
 
-  // Raised center hood cowl & trunk deck
-  const hoodDeck = new THREE.Mesh(new THREE.BoxGeometry(1.56, 0.1, 1.65), goldPaint);
-  hoodDeck.position.set(0, 0.77, 1.48);
-  hoodDeck.rotation.x = 0.03;
+  // Raised center hood cowl & chrome spear
+  const hoodDeck = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.07, 1.56), goldPaint);
+  hoodDeck.position.set(0, 0.82, 1.48);
+  hoodDeck.rotation.x = 0.035;
 
   const hoodSpear = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.03, 1.48), chromeMat);
-  hoodSpear.position.set(0, 0.83, 1.45);
+  hoodSpear.position.set(0, 0.865, 1.45);
 
-  const trunkDeck = new THREE.Mesh(new THREE.BoxGeometry(1.68, 0.08, 1.32), goldPaint);
-  trunkDeck.position.set(0, 0.76, -1.68);
+  const trunkDeck = new THREE.Mesh(new THREE.BoxGeometry(1.52, 0.055, 1.2), goldPaint);
+  trunkDeck.position.set(0, 0.81, -1.68);
   trunkDeck.rotation.x = -0.02;
 
   // Side chrome trim spears, fender skirts, mirrors & door handles
@@ -323,7 +351,7 @@ export function createGoldLowriderRig(): GoldLowriderRig {
     const lowerRocker = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.08, 2.2), chromeMat);
     lowerRocker.position.set(side * 0.97, 0.3, 0);
     const mirror = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.06, 0.09), chromeMat);
-    mirror.position.set(side * 1.02, 0.84, 0.65);
+    mirror.position.set(side * 1.02, 0.87, 0.65);
     const handle = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.028, 0.14), chromeMat);
     handle.position.set(side * 0.985, 0.68, -0.2);
     // Dark recessed wheel-well arch moldings
@@ -331,35 +359,50 @@ export function createGoldLowriderRig(): GoldLowriderRig {
       const wellLiner = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.36, 0.14, 16, 1, false, 0, Math.PI), underbodyMat);
       wellLiner.rotation.z = Math.PI / 2;
       wellLiner.rotation.x = Math.PI / 2;
-      wellLiner.position.set(side * 0.92, 0.34, wz);
+      wellLiner.position.set(side * 0.91, 0.34, wz);
       bodyPivot.add(wellLiner);
     }
     bodyPivot.add(trim, lowerRocker, mirror, handle);
   }
 
-  // Tinted greenhouse with angled A/C pillars & leather cabin tub
-  const interiorTub = new THREE.Mesh(new THREE.BoxGeometry(1.54, 0.38, 1.8), leatherMat);
-  interiorTub.position.set(0, 0.84, -0.15);
+  // Tinted greenhouse with angled A/C pillars, leather cabin tub & beveled fastback Impala roof crown
+  const interiorTub = new THREE.Mesh(new THREE.BoxGeometry(1.54, 0.36, 1.8), leatherMat);
+  interiorTub.position.set(0, 0.86, -0.15);
   const windshield = new THREE.Mesh(new THREE.BoxGeometry(1.58, 0.44, 0.06), glassMat);
-  windshield.position.set(0, 0.99, 0.76);
-  windshield.rotation.x = -0.42;
+  windshield.position.set(0, 1.02, 0.76);
+  windshield.rotation.x = -0.44;
   const rearGlass = new THREE.Mesh(new THREE.BoxGeometry(1.58, 0.42, 0.06), glassMat);
-  rearGlass.position.set(0, 0.99, -1.04);
-  rearGlass.rotation.x = 0.45;
+  rearGlass.position.set(0, 1.02, -1.04);
+  rearGlass.rotation.x = 0.46;
   const sideGlass = new THREE.Mesh(new THREE.BoxGeometry(1.62, 0.38, 1.56), glassMat);
-  sideGlass.position.set(0, 0.98, -0.15);
+  sideGlass.position.set(0, 1.0, -0.15);
 
-  const roof = new THREE.Mesh(new THREE.BoxGeometry(1.68, 0.085, 1.72), goldPaint);
-  roof.position.set(0, 1.22, -0.15);
+  const roofShape = new THREE.Shape();
+  roofShape.moveTo(-1.04, 1.18);
+  roofShape.lineTo(-0.84, 1.29);
+  roofShape.lineTo(0.56, 1.30);
+  roofShape.lineTo(0.74, 1.20);
+  roofShape.closePath();
+  const roofGeo = new THREE.ExtrudeGeometry(roofShape, {
+    depth: 1.56,
+    bevelEnabled: true,
+    bevelThickness: 0.055,
+    bevelSize: 0.045,
+    bevelSegments: 2,
+  });
+  roofGeo.translate(0, 0, -0.78);
+  roofGeo.rotateY(-Math.PI / 2);
+  roofGeo.computeVertexNormals();
+  const roof = new THREE.Mesh(roofGeo, goldPaint);
   roof.castShadow = true;
 
   for (const side of [-1, 1]) {
     const aPillar = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.48, 0.06), goldPaint);
-    aPillar.position.set(side * 0.79, 1.0, 0.72);
-    aPillar.rotation.x = -0.42;
+    aPillar.position.set(side * 0.79, 1.02, 0.72);
+    aPillar.rotation.x = -0.44;
     const cPillar = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.48, 0.16), goldPaint);
-    cPillar.position.set(side * 0.79, 1.0, -0.96);
-    cPillar.rotation.x = 0.42;
+    cPillar.position.set(side * 0.79, 1.02, -0.96);
+    cPillar.rotation.x = 0.44;
     bodyPivot.add(aPillar, cPillar);
   }
 

@@ -1074,3 +1074,429 @@ export function createBrushedSteelPBRMaterial(opts?: {
     metalness: opts?.metalness ?? 0.78,
   });
 }
+
+export function createTerracottaRoofPBRMaterial(opts?: {
+  baseHex?: string;
+  repeatX?: number;
+  repeatY?: number;
+}): THREE.MeshStandardMaterial {
+  const budget = getProceduralDetailBudget();
+  const size = budget.texSize;
+  const rx = opts?.repeatX ?? 4;
+  const ry = opts?.repeatY ?? 2;
+  const baseHex = opts?.baseHex ?? '#A8482B';
+  const key = `terracotta_${baseHex}_${rx}_${ry}_${size}_${budget.useNormalMaps}`;
+
+  const pair = getOrBuildCachedPair(key, () => {
+    const rand = seededRand(812);
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext('2d')!;
+    const h = document.createElement('canvas');
+    h.width = size;
+    h.height = size;
+    const hCtx = h.getContext('2d')!;
+
+    ctx.fillStyle = baseHex;
+    ctx.fillRect(0, 0, size, size);
+    hCtx.fillStyle = '#404040';
+    hCtx.fillRect(0, 0, size, size);
+
+    const cols = 8;
+    const rows = 5;
+    const cw = size / cols;
+    const rh = size / rows;
+
+    for (let r = 0; r < rows; r++) {
+      const y = r * rh;
+      for (let col = 0; col < cols; col++) {
+        const x = col * cw;
+        const shade = (rand() - 0.5) * 24;
+        const [br, bg, bb] = hexToRgb(parseInt(baseHex.slice(1), 16));
+        const g = ctx.createLinearGradient(x, y, x + cw, y);
+        g.addColorStop(0.0, rgbStr(br - 46 + shade, bg - 26 + shade, bb - 18 + shade));
+        g.addColorStop(0.45, rgbStr(br + 24 + shade, bg + 14 + shade, bb + 10 + shade));
+        g.addColorStop(0.85, rgbStr(br - 18 + shade, bg - 12 + shade, bb - 10 + shade));
+        g.addColorStop(1.0, rgbStr(br - 54 + shade, bg - 32 + shade, bb - 24 + shade));
+        ctx.fillStyle = g;
+        ctx.fillRect(x, y, cw, rh);
+
+        // Tile bottom overlap lip shadow
+        ctx.fillStyle = 'rgba(28, 10, 5, 0.52)';
+        ctx.fillRect(x, y + rh - 4, cw, 4);
+
+        const hg = hCtx.createLinearGradient(x, y, x + cw, y);
+        hg.addColorStop(0.0, '#181818');
+        hg.addColorStop(0.48, '#F4F4F4');
+        hg.addColorStop(1.0, '#181818');
+        hCtx.fillStyle = hg;
+        hCtx.fillRect(x, y, cw, rh - 3);
+        hCtx.fillStyle = '#0D0D0D';
+        hCtx.fillRect(x, y + rh - 3, cw, 3);
+      }
+    }
+
+    // Sun-baked clay dust speckles
+    for (let i = 0; i < size * 4; i++) {
+      ctx.fillStyle = rand() > 0.5 ? 'rgba(236, 200, 165, 0.12)' : 'rgba(52, 20, 12, 0.14)';
+      ctx.fillRect(rand() * size, rand() * size, 2.5, 2.5);
+    }
+
+    const map = new THREE.CanvasTexture(c);
+    map.colorSpace = THREE.SRGBColorSpace;
+    map.wrapS = THREE.RepeatWrapping;
+    map.wrapT = THREE.RepeatWrapping;
+    map.repeat.set(rx, ry);
+    map.anisotropy = budget.anisotropy;
+    const normalMap = budget.useNormalMaps ? heightCanvasToNormalTexture(h, 3.2, rx, ry) : null;
+    return { map, normalMap };
+  });
+
+  return new THREE.MeshStandardMaterial({
+    map: pair.map,
+    ...(pair.normalMap ? { normalMap: pair.normalMap } : {}),
+    normalScale: new THREE.Vector2(1.05, 1.05),
+    color: 0xffffff,
+    roughness: 0.86,
+    metalness: 0.04,
+  });
+}
+
+export function createConcretePBRMaterial(opts?: {
+  baseHex?: string;
+  panels?: boolean;
+  repeatX?: number;
+  repeatY?: number;
+  roughness?: number;
+}): THREE.MeshStandardMaterial {
+  const budget = getProceduralDetailBudget();
+  const size = budget.texSize;
+  const rx = opts?.repeatX ?? 3;
+  const ry = opts?.repeatY ?? 2;
+  const baseHex = opts?.baseHex ?? '#A8A69E';
+  const panels = opts?.panels ?? true;
+  const key = `concrete_${baseHex}_${panels}_${rx}_${ry}_${size}_${budget.useNormalMaps}`;
+
+  const pair = getOrBuildCachedPair(key, () => {
+    const rand = seededRand(614);
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext('2d')!;
+    const h = document.createElement('canvas');
+    h.width = size;
+    h.height = size;
+    const hCtx = h.getContext('2d')!;
+
+    ctx.fillStyle = baseHex;
+    ctx.fillRect(0, 0, size, size);
+    hCtx.fillStyle = '#828282';
+    hCtx.fillRect(0, 0, size, size);
+
+    // Blotchy weathered cement hydration variation
+    for (let i = 0; i < 65; i++) {
+      const x = rand() * size;
+      const y = rand() * size;
+      const rad = 10 + rand() * (size * 0.14);
+      ctx.fillStyle = rand() > 0.5 ? 'rgba(255,252,244,0.06)' : 'rgba(35,34,30,0.08)';
+      ctx.beginPath();
+      ctx.arc(x, y, rad, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Aggregate speckle grain
+    for (let i = 0; i < size * 7; i++) {
+      const x = rand() * size;
+      const y = rand() * size;
+      const d = 1 + rand() * 2;
+      ctx.fillStyle = rand() > 0.5 ? 'rgba(240,238,232,0.12)' : 'rgba(28,30,32,0.16)';
+      ctx.fillRect(x, y, d, d);
+      hCtx.fillStyle = rand() > 0.5 ? '#B6B6B6' : '#525252';
+      hCtx.fillRect(x, y, d, d);
+    }
+
+    if (panels) {
+      const cols = 2;
+      const rows = 2;
+      const pw = size / cols;
+      const ph = size / rows;
+      ctx.strokeStyle = 'rgba(38, 38, 36, 0.48)';
+      ctx.lineWidth = 2.5;
+      hCtx.strokeStyle = '#1E1E1E';
+      hCtx.lineWidth = 3;
+      for (let r = 0; r < rows; r++) {
+        for (let col = 0; col < cols; col++) {
+          const px = col * pw;
+          const py = r * ph;
+          ctx.strokeRect(px + 1, py + 1, pw - 2, ph - 2);
+          hCtx.strokeRect(px + 1, py + 1, pw - 2, ph - 2);
+          // Precast concrete tie holes
+          for (const tx of [px + pw * 0.2, px + pw * 0.8]) {
+            for (const ty of [py + ph * 0.25, py + ph * 0.75]) {
+              ctx.fillStyle = 'rgba(30, 30, 28, 0.45)';
+              ctx.beginPath();
+              ctx.arc(tx, ty, Math.max(1.8, size * 0.008), 0, Math.PI * 2);
+              ctx.fill();
+              hCtx.fillStyle = '#1A1A1A';
+              hCtx.beginPath();
+              hCtx.arc(tx, ty, Math.max(2, size * 0.009), 0, Math.PI * 2);
+              hCtx.fill();
+            }
+          }
+        }
+      }
+      // Subtle rain drip grime at bottom edge
+      const grime = ctx.createLinearGradient(0, size * 0.72, 0, size);
+      grime.addColorStop(0, 'rgba(38, 34, 28, 0)');
+      grime.addColorStop(1, 'rgba(38, 34, 28, 0.22)');
+      ctx.fillStyle = grime;
+      ctx.fillRect(0, size * 0.72, size, size * 0.28);
+    }
+
+    const map = new THREE.CanvasTexture(c);
+    map.colorSpace = THREE.SRGBColorSpace;
+    map.wrapS = THREE.RepeatWrapping;
+    map.wrapT = THREE.RepeatWrapping;
+    map.repeat.set(rx, ry);
+    map.anisotropy = budget.anisotropy;
+    const normalMap = budget.useNormalMaps ? heightCanvasToNormalTexture(h, 2.1, rx, ry) : null;
+    return { map, normalMap };
+  });
+
+  return new THREE.MeshStandardMaterial({
+    map: pair.map,
+    ...(pair.normalMap ? { normalMap: pair.normalMap } : {}),
+    normalScale: new THREE.Vector2(0.7, 0.7),
+    color: 0xffffff,
+    roughness: opts?.roughness ?? 0.9,
+    metalness: 0.04,
+  });
+}
+
+export function createChainLinkPBRMaterial(opts?: {
+  repeatX?: number;
+  repeatY?: number;
+}): THREE.MeshStandardMaterial {
+  const budget = getProceduralDetailBudget();
+  const size = Math.min(budget.texSize, 256);
+  const rx = opts?.repeatX ?? 6;
+  const ry = opts?.repeatY ?? 2;
+  const key = `chainlink_${rx}_${ry}_${size}`;
+
+  const pair = getOrBuildCachedPair(key, () => {
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext('2d')!;
+    ctx.clearRect(0, 0, size, size);
+
+    const step = size / 8;
+    ctx.lineCap = 'round';
+    ctx.lineWidth = Math.max(2.2, size * 0.015);
+
+    // Dark shadow wire under-pass
+    ctx.strokeStyle = 'rgba(42, 46, 50, 0.95)';
+    for (let i = -size; i <= size * 2; i += step) {
+      ctx.beginPath();
+      ctx.moveTo(i, 0);
+      ctx.lineTo(i + size, size);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(i, size);
+      ctx.lineTo(i + size, 0);
+      ctx.stroke();
+    }
+
+    // Galvanized highlight wire over-pass
+    ctx.lineWidth = Math.max(1.2, size * 0.008);
+    ctx.strokeStyle = 'rgba(182, 192, 198, 0.95)';
+    for (let i = -size; i <= size * 2; i += step) {
+      ctx.beginPath();
+      ctx.moveTo(i - 0.8, 0);
+      ctx.lineTo(i + size - 0.8, size);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(i + 0.8, size);
+      ctx.lineTo(i + size + 0.8, 0);
+      ctx.stroke();
+    }
+
+    const map = new THREE.CanvasTexture(c);
+    map.colorSpace = THREE.SRGBColorSpace;
+    map.wrapS = THREE.RepeatWrapping;
+    map.wrapT = THREE.RepeatWrapping;
+    map.repeat.set(rx, ry);
+    map.anisotropy = budget.anisotropy;
+    return { map, normalMap: null };
+  });
+
+  return new THREE.MeshStandardMaterial({
+    map: pair.map,
+    color: 0xd0d6dc,
+    roughness: 0.44,
+    metalness: 0.76,
+    alphaTest: 0.42,
+    side: THREE.DoubleSide,
+  });
+}
+
+export function createWeatheredAutoPaintPBRMaterial(opts?: {
+  baseHex?: string;
+  rustHex?: string;
+  repeat?: number;
+}): THREE.MeshStandardMaterial {
+  const budget = getProceduralDetailBudget();
+  const size = Math.min(budget.texSize, 256);
+  const baseHex = opts?.baseHex ?? '#7C4B38';
+  const rustHex = opts?.rustHex ?? '#5C2C16';
+  const rep = opts?.repeat ?? 2;
+  const key = `rustauto_${baseHex}_${rustHex}_${rep}_${size}_${budget.useNormalMaps}`;
+
+  const pair = getOrBuildCachedPair(key, () => {
+    const rand = seededRand(baseHex.charCodeAt(1) * 53 + 19);
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext('2d')!;
+    const h = document.createElement('canvas');
+    h.width = size;
+    h.height = size;
+    const hCtx = h.getContext('2d')!;
+
+    ctx.fillStyle = baseHex;
+    ctx.fillRect(0, 0, size, size);
+    hCtx.fillStyle = '#B8B8B8';
+    hCtx.fillRect(0, 0, size, size);
+
+    // Sun-bleached chalky clearcoat blotches
+    for (let i = 0; i < 22; i++) {
+      const x = rand() * size;
+      const y = rand() * size;
+      const rw = 14 + rand() * 44;
+      const rh = 10 + rand() * 30;
+      ctx.fillStyle = 'rgba(218, 206, 192, 0.14)';
+      ctx.fillRect(x, y, rw, rh);
+    }
+
+    // Chipped rust & primer patches
+    for (let i = 0; i < 48; i++) {
+      const x = rand() * size;
+      const y = rand() * size;
+      const rad = 5 + rand() * 18;
+      ctx.fillStyle = rand() > 0.3 ? rustHex : '#48382F';
+      ctx.globalAlpha = 0.55 + rand() * 0.4;
+      ctx.beginPath();
+      ctx.arc(x, y, rad, 0, Math.PI * 2);
+      ctx.fill();
+
+      hCtx.fillStyle = '#484848';
+      hCtx.beginPath();
+      hCtx.arc(x, y, rad, 0, Math.PI * 2);
+      hCtx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    // Scratches and dents
+    ctx.strokeStyle = 'rgba(22, 16, 14, 0.45)';
+    ctx.lineWidth = 1.4;
+    for (let i = 0; i < 18; i++) {
+      const x = rand() * size;
+      const y = rand() * size;
+      const ang = rand() * Math.PI * 2;
+      const len = 10 + rand() * 34;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x + Math.cos(ang) * len, y + Math.sin(ang) * len);
+      ctx.stroke();
+    }
+
+    const map = new THREE.CanvasTexture(c);
+    map.colorSpace = THREE.SRGBColorSpace;
+    map.wrapS = THREE.RepeatWrapping;
+    map.wrapT = THREE.RepeatWrapping;
+    map.repeat.set(rep, rep);
+    map.anisotropy = budget.anisotropy;
+    const normalMap = budget.useNormalMaps ? heightCanvasToNormalTexture(h, 2.6, rep, rep) : null;
+    return { map, normalMap };
+  });
+
+  return new THREE.MeshStandardMaterial({
+    map: pair.map,
+    ...(pair.normalMap ? { normalMap: pair.normalMap } : {}),
+    normalScale: new THREE.Vector2(0.85, 0.85),
+    color: 0xffffff,
+    roughness: 0.72,
+    metalness: 0.42,
+  });
+}
+
+export function createSaguaroSkinPBRMaterial(): THREE.MeshStandardMaterial {
+  const budget = getProceduralDetailBudget();
+  const size = Math.min(budget.texSize, 256);
+  const key = `saguaro_skin_${size}_${budget.useNormalMaps}`;
+
+  const pair = getOrBuildCachedPair(key, () => {
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext('2d')!;
+    const h = document.createElement('canvas');
+    h.width = size;
+    h.height = size;
+    const hCtx = h.getContext('2d')!;
+
+    ctx.fillStyle = '#3B683A';
+    ctx.fillRect(0, 0, size, size);
+    hCtx.fillStyle = '#808080';
+    hCtx.fillRect(0, 0, size, size);
+
+    const ribs = 14;
+    const rw = size / ribs;
+    for (let i = 0; i < ribs; i++) {
+      const x = i * rw;
+      const g = ctx.createLinearGradient(x, 0, x + rw, 0);
+      g.addColorStop(0, '#234224');
+      g.addColorStop(0.5, '#52874C');
+      g.addColorStop(1, '#234224');
+      ctx.fillStyle = g;
+      ctx.fillRect(x, 0, rw, size);
+
+      const hg = hCtx.createLinearGradient(x, 0, x + rw, 0);
+      hg.addColorStop(0, '#202020');
+      hg.addColorStop(0.5, '#F0F0F0');
+      hg.addColorStop(1, '#202020');
+      hCtx.fillStyle = hg;
+      hCtx.fillRect(x, 0, rw, size);
+
+      // Pale spine areole dots along ridge crests
+      for (let y = 8; y < size; y += 16) {
+        ctx.fillStyle = 'rgba(228, 224, 198, 0.72)';
+        ctx.beginPath();
+        ctx.arc(x + rw * 0.5, y, 1.4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    const map = new THREE.CanvasTexture(c);
+    map.colorSpace = THREE.SRGBColorSpace;
+    map.wrapS = THREE.RepeatWrapping;
+    map.wrapT = THREE.RepeatWrapping;
+    map.repeat.set(1, 2);
+    map.anisotropy = budget.anisotropy;
+    const normalMap = budget.useNormalMaps ? heightCanvasToNormalTexture(h, 3.0, 1, 2) : null;
+    return { map, normalMap };
+  });
+
+  return new THREE.MeshStandardMaterial({
+    map: pair.map,
+    ...(pair.normalMap ? { normalMap: pair.normalMap } : {}),
+    normalScale: new THREE.Vector2(0.95, 0.95),
+    color: 0xffffff,
+    roughness: 0.78,
+    metalness: 0.02,
+  });
+}
+

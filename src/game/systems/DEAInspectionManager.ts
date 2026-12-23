@@ -5,7 +5,8 @@ import {
   type HumanoidRigParts,
 } from '../assets/characters/characterUtils';
 import { disposeObject3D } from '../core/disposeUtils';
-import { createBrushedSteelPBRMaterial } from '../core/ProceduralPBRFactory';
+import { getEnvDetailTier } from '../scene/backdrops/kit/GeometryMergeUtils';
+import { createFederalDEASUV } from '../scene/backdrops/kit/SculptedVehicles';
 import { BalanceEngine } from './BalanceEngine';
 
 export interface HankInspectionEvent {
@@ -36,64 +37,11 @@ export class DEAInspectionManager {
   constructor() {
     this.group.name = 'DEAInspectionManager';
 
-    // 1. Unmarked Black Federal DEA SUV (parked across lot when Heat >= 25%)
-    const suvBodyMat = new THREE.MeshStandardMaterial({ color: 0x121519, roughness: 0.28, metalness: 0.62 });
-    const glassMat = new THREE.MeshStandardMaterial({ color: 0x090d11, roughness: 0.12, metalness: 0.8 });
-    const chromeMat = createBrushedSteelPBRMaterial({ color: 0xd0d8e0, roughness: 0.2, metalness: 0.9 });
-    const tireMat = new THREE.MeshStandardMaterial({ color: 0x16181a, roughness: 0.88 });
-
-    const chassis = new THREE.Mesh(new THREE.BoxGeometry(2.15, 0.86, 4.75), suvBodyMat);
-    chassis.position.y = 0.78;
-    chassis.castShadow = true;
-    chassis.receiveShadow = true;
-
-    const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.98, 0.74, 2.95), suvBodyMat);
-    cabin.position.set(0, 1.54, -0.18);
-    cabin.castShadow = true;
-
-    const windshield = new THREE.Mesh(new THREE.BoxGeometry(1.88, 0.56, 2.74), glassMat);
-    windshield.position.set(0, 1.52, -0.18);
-
-    const grille = new THREE.Mesh(new THREE.BoxGeometry(1.62, 0.34, 0.08), chromeMat);
-    grille.position.set(0, 0.78, 2.38);
-
-    // Interior dash police strobes (activate during active Spot Checks)
-    this.redStrobeMat = new THREE.MeshStandardMaterial({
-      color: 0xef4444,
-      emissive: 0xef4444,
-      emissiveIntensity: 0,
-    });
-    this.blueStrobeMat = new THREE.MeshStandardMaterial({
-      color: 0x3b82f6,
-      emissive: 0x3b82f6,
-      emissiveIntensity: 0,
-    });
-    const redStrobe = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.075, 0.08), this.redStrobeMat);
-    redStrobe.position.set(-0.34, 1.48, 1.24);
-    const blueStrobe = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.075, 0.08), this.blueStrobeMat);
-    blueStrobe.position.set(0.34, 1.48, 1.24);
-
-    // 4 SUV wheels + rims
-    const wheelGeo = new THREE.CylinderGeometry(0.41, 0.41, 0.28, 16);
-    wheelGeo.rotateZ(Math.PI / 2);
-    const rimGeo = new THREE.CylinderGeometry(0.24, 0.24, 0.3, 12);
-    rimGeo.rotateZ(Math.PI / 2);
-    for (const wx of [-1.05, 1.05]) {
-      for (const wz of [-1.42, 1.45]) {
-        const tire = new THREE.Mesh(wheelGeo, tireMat);
-        tire.position.set(wx, 0.41, wz);
-        const rim = new THREE.Mesh(rimGeo, chromeMat);
-        rim.position.set(wx, 0.41, wz);
-        this.suvGroup.add(tire, rim);
-      }
-    }
-
-    // Whip radio antenna on rear roof
-    const antenna = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.012, 0.95, 6), chromeMat);
-    antenna.position.set(0.65, 2.35, -1.25);
-    antenna.userData.lodTier = 'medium';
-
-    this.suvGroup.add(chassis, cabin, windshield, grille, redStrobe, blueStrobe, antenna);
+    // 1. Sculpted Unmarked Black Federal DEA Tactical SUV (visible at 25%+ Heat)
+    const builtSuv = createFederalDEASUV(getEnvDetailTier());
+    this.suvGroup = builtSuv.group;
+    this.redStrobeMat = builtSuv.redStrobeMat;
+    this.blueStrobeMat = builtSuv.blueStrobeMat;
     this.suvGroup.position.set(8.6, 0, -4.4);
     this.suvGroup.rotation.y = -0.58;
     this.suvGroup.visible = false;

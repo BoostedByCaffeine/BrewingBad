@@ -102,58 +102,113 @@ export class WorldComposer {
     disposeObject3D(this.horizonGroup);
     this.horizonGroup.clear();
 
-    // 1. 3-Stop Gradient Sky Dome (180m radius)
+    // 1. Rich Gradient Sky Dome with subtle Southwest cirrus clouds & atmospheric sun/dusk halo (180m radius)
     const skyCanvas = document.createElement('canvas');
-    skyCanvas.width = 64;
+    skyCanvas.width = 512;
     skyCanvas.height = 256;
     const sctx = skyCanvas.getContext('2d')!;
     const grad = sctx.createLinearGradient(0, 0, 0, 256);
     grad.addColorStop(0.0, palette.skyTop);
-    grad.addColorStop(0.48, palette.skyMid);
-    grad.addColorStop(0.68, palette.skyBottom);
+    grad.addColorStop(0.46, palette.skyMid);
+    grad.addColorStop(0.67, palette.skyBottom);
     grad.addColorStop(1.0, palette.skyBottom);
     sctx.fillStyle = grad;
-    sctx.fillRect(0, 0, 64, 256);
+    sctx.fillRect(0, 0, 512, 256);
+
+    // Subtle glowing sun / dusk / moon atmospheric bloom disc in upper-right quadrant (visible out RV window)
+    const sunX = 330;
+    const sunY = 122;
+    const sunHalo = sctx.createRadialGradient(sunX, sunY, 3, sunX, sunY, 72);
+    sunHalo.addColorStop(0, 'rgba(255, 248, 224, 0.82)');
+    sunHalo.addColorStop(0.2, palette.horizonGlowHex);
+    sunHalo.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    sctx.fillStyle = sunHalo;
+    sctx.fillRect(sunX - 74, sunY - 74, 148, 148);
+
+    // Painted wispy high-altitude desert cirrus cloud streaks (seamless wrap)
+    for (let i = 0; i < 16; i++) {
+      const cx = (i * 67 + 29) % 512;
+      const cy = 54 + ((i * 23) % 64);
+      const cw = 36 + (i % 4) * 26;
+      const ch = 4 + (i % 3) * 3;
+      const cGrad = sctx.createRadialGradient(cx, cy, 1, cx, cy, cw);
+      cGrad.addColorStop(0, 'rgba(255, 244, 228, 0.22)');
+      cGrad.addColorStop(0.6, 'rgba(255, 232, 206, 0.08)');
+      cGrad.addColorStop(1, 'rgba(255, 232, 206, 0)');
+      sctx.save();
+      sctx.translate(cx, cy);
+      sctx.scale(1, ch / cw);
+      sctx.fillStyle = cGrad;
+      sctx.beginPath();
+      sctx.arc(0, 0, cw, 0, Math.PI * 2);
+      sctx.fill();
+      sctx.restore();
+    }
 
     const skyTex = new THREE.CanvasTexture(skyCanvas);
     skyTex.colorSpace = THREE.SRGBColorSpace;
     const skyDome = new THREE.Mesh(
-      new THREE.SphereGeometry(175, 28, 18),
+      new THREE.SphereGeometry(176, 32, 20),
       new THREE.MeshBasicMaterial({ map: skyTex, side: THREE.BackSide, fog: false, depthWrite: false })
     );
     this.horizonGroup.add(skyDome);
 
-    // 2. Seamless 360-degree Horizon Silhouette Cylinder (135m radius)
+    // 2. Seamless 360-degree Dual-Band Horizon Silhouette Cylinder (distant Sandia peaks + foreground mesa ridge)
     const horCanvas = document.createElement('canvas');
-    horCanvas.width = 1024;
+    horCanvas.width = 1536;
     horCanvas.height = 256;
     const hctx = horCanvas.getContext('2d')!;
-    hctx.clearRect(0, 0, 1024, 256);
+    hctx.clearRect(0, 0, 1536, 256);
 
-    // Subtle atmospheric horizon glow strip
-    const hGrad = hctx.createLinearGradient(0, 100, 0, 256);
+    // Atmospheric horizon scattering strip
+    const hGrad = hctx.createLinearGradient(0, 86, 0, 256);
     hGrad.addColorStop(0, 'rgba(0,0,0,0)');
-    hGrad.addColorStop(0.55, palette.horizonGlowHex);
+    hGrad.addColorStop(0.54, palette.horizonGlowHex);
     hGrad.addColorStop(1, palette.horizonSilhouetteHex);
     hctx.fillStyle = hGrad;
-    hctx.fillRect(0, 120, 1024, 136);
+    hctx.fillRect(0, 96, 1536, 160);
 
-    // Painted New Mexico flat-top mesas & distant mountain ridge silhouette (wraps seamlessly)
+    // Back band: Hazy distant Sandia mountain peaks (lighter atmospheric perspective)
+    hctx.save();
+    hctx.globalAlpha = 0.56;
     hctx.fillStyle = palette.horizonSilhouetteHex;
     hctx.beginPath();
     hctx.moveTo(0, 256);
-    const steps = 64;
-    for (let i = 0; i <= steps; i++) {
-      const t = i / steps;
+    const farSteps = 128;
+    for (let i = 0; i <= farSteps; i++) {
+      const t = i / farSteps;
       const angle = t * Math.PI * 2;
-      const mesaPlateau =
-        Math.sin(angle * 3) * 26 +
-        Math.cos(angle * 7 + 0.8) * 14 +
-        (Math.sin(angle * 5) > 0.45 ? -22 : 0);
-      const y = Math.max(92, Math.min(205, 168 + mesaPlateau));
-      hctx.lineTo(t * 1024, y);
+      const peak =
+        Math.sin(angle * 2 + 0.4) * 32 +
+        Math.sin(angle * 5 - 1.1) * 18 +
+        Math.cos(angle * 11 + 0.3) * 8 +
+        Math.sin(angle * 19) * 4;
+      const y = Math.max(66, Math.min(188, 134 + peak));
+      hctx.lineTo(t * 1536, y);
     }
-    hctx.lineTo(1024, 256);
+    hctx.lineTo(1536, 256);
+    hctx.closePath();
+    hctx.fill();
+    hctx.restore();
+
+    // Front band: Crisp Southwest flat-top mesas & stepped canyon buttes
+    hctx.fillStyle = palette.horizonSilhouetteHex;
+    hctx.beginPath();
+    hctx.moveTo(0, 256);
+    const nearSteps = 96;
+    for (let i = 0; i <= nearSteps; i++) {
+      const t = i / nearSteps;
+      const angle = t * Math.PI * 2;
+      const plateauGate = Math.sin(angle * 4 + 0.2);
+      const flatMesa = plateauGate > 0.32 ? -28 : plateauGate < -0.55 ? -16 : 0;
+      const ridge =
+        Math.sin(angle * 3 - 0.5) * 16 +
+        Math.cos(angle * 8 + 0.9) * 9 +
+        flatMesa;
+      const y = Math.max(106, Math.min(212, 174 + ridge));
+      hctx.lineTo(t * 1536, y);
+    }
+    hctx.lineTo(1536, 256);
     hctx.closePath();
     hctx.fill();
 
@@ -161,7 +216,7 @@ export class WorldComposer {
     horTex.wrapS = THREE.RepeatWrapping;
     horTex.colorSpace = THREE.SRGBColorSpace;
     const horizonRing = new THREE.Mesh(
-      new THREE.CylinderGeometry(132, 132, 54, 48, 1, true),
+      new THREE.CylinderGeometry(132, 132, 58, 56, 1, true),
       new THREE.MeshBasicMaterial({
         map: horTex,
         transparent: true,
@@ -170,7 +225,7 @@ export class WorldComposer {
         depthWrite: false,
       })
     );
-    horizonRing.position.y = 14;
+    horizonRing.position.y = 15;
     this.horizonGroup.add(horizonRing);
 
     // 3. Raised Perimeter Terrain Skirt (65m -> 150m saucer preventing any under-horizon gap)

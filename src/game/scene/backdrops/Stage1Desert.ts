@@ -1,671 +1,814 @@
 import * as THREE from 'three/webgpu';
-import { BaseBackdrop, type HorizonPalette } from '../WorldComposer';
 import {
+  createAsphaltPBRMaterial,
+  createBrushedSteelPBRMaterial,
+  createConcretePBRMaterial,
   createCorrugatedMetalPBRMaterial,
   createDesertGroundPBRMaterial,
+  createSaguaroSkinPBRMaterial,
   createSandstonePBRMaterial,
   createWoodPBRMaterial,
 } from '../../core/ProceduralPBRFactory';
+import { BaseBackdrop, type HorizonPalette } from '../WorldComposer';
+import {
+  createSeededRng,
+  getEnvDetailTier,
+  isLiveAmbientFxEnabled,
+  mergeStaticGeometries,
+  placeGeo,
+} from './kit/GeometryMergeUtils';
+import {
+  createCatenaryWireMesh,
+  createPropaneTankGroup,
+  createUtilityPoleGroup,
+} from './kit/SculptedStreetProps';
+import {
+  createErodedMesaGeometry,
+  createPricklyPearGeometry,
+  createSculptedSaguaroGeometry,
+  createStratifiedBoulderGeometry,
+  createTumbleweedMesh,
+  createUndulatingDesertApronGeometry,
+  createYuccaRosetteGeometry,
+} from './kit/SculptedTerrainFlora';
+import { createSculptedSedanGeometryBundle } from './kit/SculptedVehicles';
+
+interface HighwayCruiser {
+  group: THREE.Group;
+  speed: number;
+  dir: number;
+  zStart: number;
+  zEnd: number;
+}
+
+interface RollingTumbleweed {
+  mesh: THREE.Mesh;
+  baseX: number;
+  speed: number;
+  phase: number;
+}
 
 export class Stage1Desert extends BaseBackdrop {
   readonly stageId = 1;
   readonly palette: HorizonPalette = {
-    skyTop: '#24476B',
-    skyMid: '#C77A44',
-    skyBottom: '#E9B97E',
-    fogHex: 0xd9a16c,
-    fogDensity: 0.0088,
-    horizonSilhouetteHex: '#7D4228',
-    horizonGlowHex: 'rgba(240, 178, 110, 0.48)',
-    skirtHex: 0xba7c48,
-    sunColor: 0xffd296,
-    sunIntensity: 2.6,
-    hemiSky: 0x89b4db,
-    hemiGround: 0x8c5633,
-    hemiIntensity: 0.9,
+    skyTop: '#2473B5',
+    skyMid: '#7BBCE0',
+    skyBottom: '#F5C487',
+    fogHex: 0xe6bb85,
+    fogDensity: 0.0085,
+    horizonSilhouetteHex: '#A66A46',
+    horizonGlowHex: 'rgba(248, 200, 138, 0.72)',
+    skirtHex: 0xc2854d,
+    sunColor: 0xffe0b2,
+    sunIntensity: 2.55,
+    hemiSky: 0x8dc5eb,
+    hemiGround: 0x9b643b,
+    hemiIntensity: 0.92,
   };
 
-  private trafficCars: { group: THREE.Group; speed: number; dir: number }[] = [];
+  private cruisers: HighwayCruiser[] = [];
+  private tumbleweeds: RollingTumbleweed[] = [];
+  private dustPoints: THREE.Points | null = null;
+  private heatShimmerMesh: THREE.Mesh | null = null;
+  private neonSignMat: THREE.MeshStandardMaterial | null = null;
+  private swayWires: THREE.Mesh[] = [];
+  private liveFxEnabled = true;
 
   build(clutterScale: number): void {
-    this.trafficCars = [];
+    this.cruisers = [];
+    this.tumbleweeds = [];
+    this.dustPoints = null;
+    this.heatShimmerMesh = null;
+    this.neonSignMat = null;
+    this.swayWires = [];
 
-    // Layer 0 + Layer 1: Wind-rippled New Mexico desert ground with normal map
+    const detail = getEnvDetailTier();
+    this.liveFxEnabled = isLiveAmbientFxEnabled();
+    const rand = createSeededRng(101);
+
+    // =========================================================================
+    // LAYER 0: Level Tactile Desert Lot (0-18m) + Undulating Outer Desert Dunes
+    // =========================================================================
     const groundMat = createDesertGroundPBRMaterial({
-      baseHex: '#C68A52',
-      grainHex: '#9A6032',
-      pebbleHex: '#7D4B26',
-      repeat: 18,
+      baseHex: '#C6884F',
+      grainHex: '#9C5F30',
+      pebbleHex: '#DFB07D',
+      repeat: 20,
     });
-    const ground = new THREE.Mesh(new THREE.CircleGeometry(66, 54), groundMat);
-    ground.rotation.x = -Math.PI / 2;
-    ground.receiveShadow = true;
-    this.group.add(ground);
+    const innerLot = new THREE.Mesh(new THREE.CircleGeometry(18, 40), groundMat);
+    innerLot.rotation.x = -Math.PI / 2;
+    innerLot.receiveShadow = true;
+    this.group.add(innerLot);
 
-    // Compacted gravel turnout apron & curved dusty tire tracks leading from Route 66
-    const apronMat = createDesertGroundPBRMaterial({
-      baseHex: '#A77243',
-      grainHex: '#7E502A',
-      pebbleHex: '#634124',
-      repeat: 6,
-    });
-    const apron = new THREE.Mesh(new THREE.PlaneGeometry(16, 20), apronMat);
-    apron.rotation.x = -Math.PI / 2;
-    apron.position.set(4.8, 0.018, -0.5);
-    apron.receiveShadow = true;
-    this.group.add(apron);
+    // Sculpted undulating outer desert terrain ring seamlessly bridging to Layer 3 skirt
+    const outerTerrainGeo = createUndulatingDesertApronGeometry(17.5, 68, 17, detail);
+    const outerTerrain = new THREE.Mesh(outerTerrainGeo, groundMat);
+    outerTerrain.receiveShadow = true;
+    this.group.add(outerTerrain);
 
+    // Worn sandy tire tracks & gravel pull-off pad in front of RV & Krazy Cake
     const trackMat = new THREE.MeshStandardMaterial({
-      color: 0x7c4e2a,
-      roughness: 0.98,
+      color: 0x9a6438,
+      roughness: 0.97,
       transparent: true,
-      opacity: 0.45,
+      opacity: 0.52,
     });
-    for (const tz of [-2.4, -0.8, 2.2, 3.6]) {
-      const rut = new THREE.Mesh(new THREE.PlaneGeometry(18, 0.42), trackMat);
+    for (const tz of [-1.2, 0.35]) {
+      const rut = new THREE.Mesh(new THREE.PlaneGeometry(24, 0.55), trackMat);
       rut.rotation.x = -Math.PI / 2;
-      rut.rotation.z = tz > 0 ? 0.08 : -0.06;
-      rut.position.set(13.2, 0.024, tz);
+      rut.position.set(14, 0.015, tz);
       this.group.add(rut);
     }
 
-    // Layer 1: Flagship Krazy-Bake "Krazy Cake" Roadside Donut Shack
-    this.buildKrazyCakeShack();
+    // Two-lane cracked New Mexico desert highway (x = 34)
+    const hwyMat = createAsphaltPBRMaterial({ baseHex: '#3A3B3D', cracked: true, repeat: 18 });
+    const highway = new THREE.Mesh(new THREE.PlaneGeometry(8.6, 150), hwyMat);
+    highway.rotation.x = -Math.PI / 2;
+    highway.position.set(34, 0.03, 0);
+    highway.receiveShadow = true;
+    this.group.add(highway);
 
-    // Layer 2: Multi-tier stratified mesas, Saguaro cacti, boulders, and desert scrub
-    this.buildInstancedDesertClutter(clutterScale);
+    // Dusty gravel highway shoulders
+    const shoulderMat = new THREE.MeshStandardMaterial({ color: 0xa67448, roughness: 0.96 });
+    for (const sx of [29.1, 38.9]) {
+      const shoulder = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 150), shoulderMat);
+      shoulder.rotation.x = -Math.PI / 2;
+      shoulder.position.set(sx, 0.02, 0);
+      this.group.add(shoulder);
+    }
 
-    // Route 66 Highway with painted lines, catenary power poles & multi-part desert traffic
-    this.buildHighwayPolesAndTraffic();
+    // Solid white fog lines + dashed amber center stripes
+    const whiteLineMat = new THREE.MeshBasicMaterial({ color: 0xdfd8c8 });
+    const yellowLineMat = new THREE.MeshBasicMaterial({ color: 0xe6ad35 });
+    for (const lx of [30.1, 37.9]) {
+      const fogLine = new THREE.Mesh(new THREE.PlaneGeometry(0.14, 148), whiteLineMat);
+      fogLine.rotation.x = -Math.PI / 2;
+      fogLine.position.set(lx, 0.04, 0);
+      this.group.add(fogLine);
+    }
+    const dashGeo = new THREE.PlaneGeometry(0.16, 2.8);
+    dashGeo.rotateX(-Math.PI / 2);
+    const dashCount = 24;
+    const dashes = new THREE.InstancedMesh(dashGeo, yellowLineMat, dashCount);
+    const dummy = new THREE.Object3D();
+    for (let i = 0; i < dashCount; i++) {
+      dummy.position.set(34, 0.042, -68 + i * 5.8);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      dashes.setMatrixAt(i, dummy.matrix);
+    }
+    dashes.instanceMatrix.needsUpdate = true;
+    this.group.add(dashes);
+
+    // =========================================================================
+    // LAYER 1: Architectural Krazy Cake Roadside Stand + Roadside Props
+    // (Positioned at (7.6, 0, -2.8) so Krazy-Bake at (5.95, 0, -0.95) stands clear in front)
+    // =========================================================================
+    this.buildKrazyCakeStand(detail);
+
+    // Weathered Route 66 / ABQ Mileage Signpost along pull-off edge
+    this.buildRoadsideMileageSign(detail);
+
+    // Utility poles + sagging catenary power lines paralleling the desert highway
+    const wireMat = new THREE.MeshBasicMaterial({ color: 0x1b1e21 });
+    const poleCoords: [number, number][] = [
+      [28.2, -32],
+      [28.2, -10],
+      [28.2, 12],
+      [28.2, 34],
+    ];
+    for (let i = 0; i < poleCoords.length; i++) {
+      const [px, pz] = poleCoords[i];
+      const pole = createUtilityPoleGroup(i === 1, detail);
+      pole.position.set(px, 0, pz);
+      pole.rotation.y = Math.PI / 2;
+      this.group.add(pole);
+
+      if (i < poleCoords.length - 1) {
+        const [nx, nz] = poleCoords[i + 1];
+        for (const offset of [-0.95, 0.95]) {
+          const pA = new THREE.Vector3(px, 8.92, pz + offset * 0.05);
+          const pB = new THREE.Vector3(nx, 8.92, nz + offset * 0.05);
+          pA.x += offset * 0.65;
+          pB.x += offset * 0.65;
+          const wire = createCatenaryWireMesh(pA, pB, 1.05, wireMat, detail);
+          this.group.add(wire);
+          this.swayWires.push(wire);
+        }
+      }
+    }
+
+    // Wooden highway guardrail posts along near edge of blacktop
+    const postWoodMat = createWoodPBRMaterial({
+      baseHex: '#7A5B40',
+      grainHex: '#422B1B',
+      weathered: true,
+      plankCount: 3,
+    });
+    const postGeo = new THREE.CylinderGeometry(0.085, 0.095, 1.05, 7);
+    const guardPostCount = detail === 'low' ? 10 : 18;
+    const guardPosts = new THREE.InstancedMesh(postGeo, postWoodMat, guardPostCount);
+    for (let i = 0; i < guardPostCount; i++) {
+      dummy.position.set(27.6, 0.5, -42 + i * (84 / guardPostCount));
+      dummy.rotation.set(0, rand() * 0.4, (rand() - 0.5) * 0.08);
+      dummy.scale.set(1, 0.9 + rand() * 0.2, 1);
+      dummy.updateMatrix();
+      guardPosts.setMatrixAt(i, dummy.matrix);
+    }
+    guardPosts.instanceMatrix.needsUpdate = true;
+    guardPosts.castShadow = detail === 'high';
+    this.group.add(guardPosts);
+
+    // =========================================================================
+    // LAYER 2: Eroded Canyon Mesas, Stratified Boulders & Sculpted Desert Flora
+    // =========================================================================
+    const sandstoneMat = createSandstonePBRMaterial({ repeatX: 3, repeatY: 2 });
+
+    // 1. Vertex-Sculpted Eroded New Mexico Mesas & Buttes (3 distinct organic variants)
+    const mesaVariants = [
+      createErodedMesaGeometry(0, detail),
+      createErodedMesaGeometry(1, detail),
+      createErodedMesaGeometry(2, detail),
+    ];
+    const mesaPlacements: [number, number, number, number, number, number][] = [
+      [54, -22, 13.5, 17.5, 0.3, 0],
+      [60, 14, 15.0, 21.0, 1.7, 1],
+      [48, -46, 11.5, 14.0, 2.4, 2],
+      [46, 38, 12.2, 15.5, 0.9, 0],
+      [18, -54, 14.0, 16.5, 1.1, 1],
+      [22, 52, 13.0, 14.8, 2.8, 2],
+      [-26, -48, 12.5, 15.0, 0.5, 1],
+      [-32, 44, 14.5, 16.2, 1.9, 0],
+      [-48, -10, 15.5, 19.0, 2.2, 2],
+    ];
+    for (const [mx, mz, rad, h, rotY, variant] of mesaPlacements) {
+      const mesa = new THREE.Mesh(mesaVariants[variant], sandstoneMat);
+      mesa.position.set(mx, -0.35, mz);
+      mesa.rotation.y = rotY;
+      mesa.scale.set(rad, h, rad);
+      mesa.receiveShadow = true;
+      this.group.add(mesa);
+    }
+
+    // 2. Hero & Instanced Stratified Desert Boulders (NO Dodecahedron blobs)
+    const boulderGeoA = createStratifiedBoulderGeometry(211, detail);
+    const boulderGeoB = createStratifiedBoulderGeometry(389, detail);
+    const boulderCount = Math.max(18, Math.round(52 * clutterScale));
+    const bouldersA = new THREE.InstancedMesh(boulderGeoA, sandstoneMat, Math.ceil(boulderCount / 2));
+    const bouldersB = new THREE.InstancedMesh(boulderGeoB, sandstoneMat, Math.floor(boulderCount / 2));
+    bouldersA.receiveShadow = true;
+    bouldersB.receiveShadow = true;
+    if (detail === 'high') {
+      bouldersA.castShadow = true;
+    }
+
+    let idxA = 0;
+    let idxB = 0;
+    for (let i = 0; i < boulderCount; i++) {
+      const ang = rand() * Math.PI * 2;
+      const dist = 11.5 + rand() * 44;
+      const bx = Math.cos(ang) * dist;
+      const bz = Math.sin(ang) * dist;
+      // Keep highway & RV/Krazy apron unobstructed
+      if (Math.abs(bx - 34) < 6.2 || (bx > -4 && bx < 12 && bz > -6.5 && bz < 5.5)) {
+        dummy.scale.set(0.001, 0.001, 0.001);
+        dummy.position.set(0, -10, 0);
+      } else {
+        const s = 0.55 + rand() * 1.95;
+        dummy.position.set(bx, -0.05, bz);
+        dummy.rotation.set((rand() - 0.5) * 0.25, rand() * Math.PI * 2, (rand() - 0.5) * 0.25);
+        dummy.scale.set(s, s * (0.65 + rand() * 0.5), s);
+      }
+      dummy.updateMatrix();
+      if (i % 2 === 0 && idxA < bouldersA.count) {
+        bouldersA.setMatrixAt(idxA++, dummy.matrix);
+      } else if (idxB < bouldersB.count) {
+        bouldersB.setMatrixAt(idxB++, dummy.matrix);
+      }
+    }
+    bouldersA.instanceMatrix.needsUpdate = true;
+    bouldersB.instanceMatrix.needsUpdate = true;
+    this.group.add(bouldersA, bouldersB);
+
+    // 3. Sculpted Ribbed Multi-Arm Saguaros (2 organic variants via InstancedMesh)
+    const saguaroMat = createSaguaroSkinPBRMaterial();
+    const sagGeoA = createSculptedSaguaroGeometry(0, detail);
+    const sagGeoB = createSculptedSaguaroGeometry(1, detail);
+    const sagCount = Math.max(12, Math.round(34 * clutterScale));
+    const sagA = new THREE.InstancedMesh(sagGeoA, saguaroMat, Math.ceil(sagCount / 2));
+    const sagB = new THREE.InstancedMesh(sagGeoB, saguaroMat, Math.floor(sagCount / 2));
+    sagA.castShadow = detail !== 'low';
+    sagB.castShadow = detail !== 'low';
+
+    // Curated hero Saguaros framing the RV serving window sightline!
+    const curatedSaguaros: [number, number, number, number][] = [
+      [13.5, 5.4, 1.05, 0.4],
+      [19.2, -9.2, 1.18, 1.8],
+      [21.5, 8.6, 0.96, -0.7],
+      [11.2, -9.8, 0.88, 2.3],
+      [24.5, -1.5, 1.12, 1.1],
+      [25.2, 14.5, 1.24, 2.7],
+    ];
+    let sIdxA = 0;
+    let sIdxB = 0;
+    for (let i = 0; i < sagCount; i++) {
+      let sx: number;
+      let sz: number;
+      let sc: number;
+      let ry: number;
+      if (i < curatedSaguaros.length) {
+        [sx, sz, sc, ry] = curatedSaguaros[i];
+      } else {
+        const ang = rand() * Math.PI * 2;
+        const dist = 14 + rand() * 42;
+        sx = Math.cos(ang) * dist;
+        sz = Math.sin(ang) * dist;
+        sc = 0.72 + rand() * 0.58;
+        ry = rand() * Math.PI * 2;
+        if (Math.abs(sx - 34) < 6.4 || (sx > -5 && sx < 12 && sz > -7 && sz < 5.5)) {
+          sc = 0.001;
+          sx = 0;
+          sz = -80;
+        }
+      }
+      dummy.position.set(sx, 0, sz);
+      dummy.rotation.set(0, ry, (rand() - 0.5) * 0.05);
+      dummy.scale.setScalar(sc);
+      dummy.updateMatrix();
+      if (i % 2 === 0 && sIdxA < sagA.count) {
+        sagA.setMatrixAt(sIdxA++, dummy.matrix);
+      } else if (sIdxB < sagB.count) {
+        sagB.setMatrixAt(sIdxB++, dummy.matrix);
+      }
+    }
+    sagA.instanceMatrix.needsUpdate = true;
+    sagB.instanceMatrix.needsUpdate = true;
+    this.group.add(sagA, sagB);
+
+    // 4. Spiky Yucca/Agave Rosettes & Prickly Pear Clusters (replaces blob shrubs)
+    const yuccaMat = new THREE.MeshStandardMaterial({ color: 0x5c7a47, roughness: 0.84, metalness: 0.02 });
+    const pearMat = new THREE.MeshStandardMaterial({ color: 0x4b743e, roughness: 0.82, metalness: 0.02 });
+    const yuccaCount = Math.max(16, Math.round(44 * clutterScale));
+    const pearCount = Math.max(12, Math.round(32 * clutterScale));
+
+    const yuccaMesh = new THREE.InstancedMesh(createYuccaRosetteGeometry(detail), yuccaMat, yuccaCount);
+    for (let i = 0; i < yuccaCount; i++) {
+      const ang = rand() * Math.PI * 2;
+      const dist = 9.5 + rand() * 44;
+      const fx = Math.cos(ang) * dist;
+      const fz = Math.sin(ang) * dist;
+      if (Math.abs(fx - 34) < 5.8 || (fx > -4 && fx < 11.5 && fz > -6 && fz < 4.5)) {
+        dummy.scale.setScalar(0.001);
+        dummy.position.set(0, -10, 0);
+      } else {
+        const s = 0.75 + rand() * 0.95;
+        dummy.position.set(fx, 0, fz);
+        dummy.rotation.set(0, rand() * Math.PI * 2, 0);
+        dummy.scale.setScalar(s);
+      }
+      dummy.updateMatrix();
+      yuccaMesh.setMatrixAt(i, dummy.matrix);
+    }
+    yuccaMesh.instanceMatrix.needsUpdate = true;
+    this.group.add(yuccaMesh);
+
+    const pearMesh = new THREE.InstancedMesh(createPricklyPearGeometry(detail), pearMat, pearCount);
+    for (let i = 0; i < pearCount; i++) {
+      const ang = rand() * Math.PI * 2;
+      const dist = 10 + rand() * 40;
+      const fx = Math.cos(ang) * dist;
+      const fz = Math.sin(ang) * dist;
+      if (Math.abs(fx - 34) < 5.8 || (fx > -4 && fx < 11.5 && fz > -6 && fz < 4.5)) {
+        dummy.scale.setScalar(0.001);
+        dummy.position.set(0, -10, 0);
+      } else {
+        const s = 0.7 + rand() * 0.95;
+        dummy.position.set(fx, 0, fz);
+        dummy.rotation.set(0, rand() * Math.PI * 2, 0);
+        dummy.scale.setScalar(s);
+      }
+      dummy.updateMatrix();
+      pearMesh.setMatrixAt(i, dummy.matrix);
+    }
+    pearMesh.instanceMatrix.needsUpdate = true;
+    this.group.add(pearMesh);
+
+    // =========================================================================
+    // LIVE DESERT ATMOSPHERE (HIGH/ULTRA ONLY — STATIC ON MEDIUM/LOW FOR MAX FPS)
+    // =========================================================================
+    this.buildHighwayCruisers(detail);
+    if (this.liveFxEnabled) {
+      this.buildDesertAtmosphereFX(rand);
+    }
   }
 
-  private buildKrazyCakeShack(): void {
+  private buildKrazyCakeStand(detail: 'low' | 'medium' | 'high'): void {
     const shack = new THREE.Group();
+    shack.name = 'KrazyCakeRoadsideStand';
     shack.position.set(7.6, 0, -2.8);
-    shack.rotation.y = -0.35;
+    shack.rotation.y = -1.12;
 
-    const plywoodMat = createWoodPBRMaterial({
-      baseHex: '#8E6846',
-      grainHex: '#4E341F',
-      plankCount: 8,
+    const woodWallMat = createWoodPBRMaterial({
+      baseHex: '#9C6D46',
+      grainHex: '#4E311B',
+      plankCount: 7,
       repeatX: 2,
       repeatY: 2,
       weathered: true,
     });
-    const postWoodMat = createWoodPBRMaterial({
-      baseHex: '#5E412A',
-      grainHex: '#332012',
+    const darkTimberMat = createWoodPBRMaterial({
+      baseHex: '#5D3C24',
+      grainHex: '#2E1B0E',
       plankCount: 4,
+      repeatX: 1,
+      repeatY: 2,
       weathered: true,
     });
-    const tinMat = createCorrugatedMetalPBRMaterial({
-      baseHex: '#7A716A',
-      rustHex: '#7A3D22',
-      repeatX: 3,
+    const tinRoofMat = createCorrugatedMetalPBRMaterial({
+      baseHex: '#7F8A90',
+      rustHex: '#7A3E1D',
+      repeatX: 4,
       repeatY: 2,
-      metalness: 0.62,
-      roughness: 0.56,
     });
-    const trimMat = new THREE.MeshStandardMaterial({ color: 0xd04016, roughness: 0.58, metalness: 0.08 });
-    const darkMat = new THREE.MeshStandardMaterial({ color: 0x1c1410, roughness: 0.9 });
+    const concreteMat = createConcretePBRMaterial({ baseHex: '#A29D92', panels: false, repeatX: 1, repeatY: 1 });
+    const steelMat = createBrushedSteelPBRMaterial({ color: 0xcbd5dc, roughness: 0.3, metalness: 0.84 });
 
-    // Main booth hull with true open recessed serving window (no solid front face blocking interior!)
-    const rearWallShack = new THREE.Mesh(new THREE.BoxGeometry(2.85, 2.38, 0.14), plywoodMat);
-    rearWallShack.position.set(0, 1.19, -1.0);
-    rearWallShack.castShadow = true;
-    rearWallShack.receiveShadow = true;
-    const leftWallShack = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.38, 2.15), plywoodMat);
-    leftWallShack.position.set(-1.36, 1.19, 0);
-    leftWallShack.castShadow = true;
-    const rightWallShack = leftWallShack.clone();
-    rightWallShack.position.x = 1.36;
-    const frontLowerShack = new THREE.Mesh(new THREE.BoxGeometry(2.85, 1.12, 0.14), plywoodMat);
-    frontLowerShack.position.set(0, 0.56, 1.0);
-    frontLowerShack.castShadow = true;
-    const frontUpperShack = new THREE.Mesh(new THREE.BoxGeometry(2.85, 0.36, 0.14), plywoodMat);
-    frontUpperShack.position.set(0, 2.2, 1.0);
-    const frontPillarL = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.96, 0.14), plywoodMat);
-    frontPillarL.position.set(-1.21, 1.58, 1.0);
-    const frontPillarR = frontPillarL.clone();
-    frontPillarR.position.x = 1.21;
-    shack.add(
-      rearWallShack,
-      leftWallShack,
-      rightWallShack,
-      frontLowerShack,
-      frontUpperShack,
-      frontPillarL,
-      frontPillarR
-    );
-
-    for (const px of [-1.42, 1.42]) {
-      for (const pz of [-1.07, 1.07]) {
-        const cornerPost = new THREE.Mesh(new THREE.BoxGeometry(0.11, 2.46, 0.11), postWoodMat);
-        cornerPost.position.set(px, 1.23, pz);
-        shack.add(cornerPost);
+    // Concrete cinderblock foundation piers + timber sill floor deck
+    const foundParts: THREE.BufferGeometry[] = [];
+    for (const fx of [-1.85, 0, 1.85]) {
+      for (const fz of [-1.25, 1.25]) {
+        foundParts.push(placeGeo(new THREE.BoxGeometry(0.42, 0.24, 0.42), fx, 0.12, fz));
       }
     }
+    const foundation = new THREE.Mesh(mergeStaticGeometries(foundParts), concreteMat);
+    foundation.receiveShadow = true;
+    foundation.castShadow = true;
+    shack.add(foundation);
 
-    // Corrugated tin sloped roof + exposed roof rafters
-    const roof = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.11, 2.85), tinMat);
-    roof.position.set(0, 2.5, 0.12);
-    roof.rotation.x = 0.09;
+    const floorDeck = new THREE.Mesh(new THREE.BoxGeometry(4.3, 0.14, 3.1), darkTimberMat);
+    floorDeck.position.set(0, 0.29, 0.1);
+    floorDeck.receiveShadow = true;
+    floorDeck.castShadow = true;
+    shack.add(floorDeck);
+
+    // Timber walls leaving recessed serving window open on +Z face
+    const backWall = new THREE.Mesh(new THREE.BoxGeometry(3.96, 2.65, 0.16), woodWallMat);
+    backWall.position.set(0, 1.66, -1.28);
+    backWall.castShadow = true;
+    backWall.receiveShadow = true;
+
+    const leftWall = new THREE.Mesh(new THREE.BoxGeometry(0.16, 2.65, 2.68), woodWallMat);
+    leftWall.position.set(-1.92, 1.66, 0);
+    leftWall.castShadow = true;
+
+    const rightWall = new THREE.Mesh(new THREE.BoxGeometry(0.16, 2.65, 2.68), woodWallMat);
+    rightWall.position.set(1.92, 1.66, 0);
+    rightWall.castShadow = true;
+
+    const lowerFront = new THREE.Mesh(new THREE.BoxGeometry(3.96, 1.06, 0.16), woodWallMat);
+    lowerFront.position.set(0, 0.87, 1.28);
+    lowerFront.castShadow = true;
+
+    const upperFront = new THREE.Mesh(new THREE.BoxGeometry(3.96, 0.56, 0.16), woodWallMat);
+    upperFront.position.set(0, 2.72, 1.28);
+    upperFront.castShadow = true;
+
+    for (const sx of [-1.62, 1.62]) {
+      const jamb = new THREE.Mesh(new THREE.BoxGeometry(0.56, 1.1, 0.18), woodWallMat);
+      jamb.position.set(sx, 1.93, 1.28);
+      shack.add(jamb);
+    }
+    shack.add(backWall, leftWall, rightWall, lowerFront, upperFront);
+
+    // Beveled vertical corner timbers, porch pergola columns & diagonal knee braces
+    const frameParts: THREE.BufferGeometry[] = [];
+    for (const sx of [-1.96, 1.96]) {
+      frameParts.push(placeGeo(new THREE.BoxGeometry(0.16, 2.75, 0.16), sx, 1.68, -1.3));
+      frameParts.push(placeGeo(new THREE.BoxGeometry(0.16, 2.75, 0.16), sx, 1.68, 1.3));
+      // Front shaded porch awning support posts
+      frameParts.push(placeGeo(new THREE.BoxGeometry(0.12, 2.55, 0.12), sx * 0.94, 1.54, 2.15));
+      // Diagonal carpentry knee braces
+      frameParts.push(placeGeo(new THREE.BoxGeometry(0.09, 0.65, 0.09), sx * 0.94, 2.52, 1.88, 0.72));
+    }
+    // Exposed roof rafters protruding out front
+    for (let rx = -1.9; rx <= 1.91; rx += 0.63) {
+      frameParts.push(placeGeo(new THREE.BoxGeometry(0.09, 0.13, 3.95), rx, 3.04, 0.32, 0.14));
+    }
+    const timberFrame = new THREE.Mesh(mergeStaticGeometries(frameParts), darkTimberMat);
+    timberFrame.castShadow = true;
+    shack.add(timberFrame);
+
+    // Corrugated sloped metal roof + folded ridge flashing
+    const roof = new THREE.Mesh(new THREE.BoxGeometry(4.65, 0.12, 4.15), tinRoofMat);
+    roof.position.set(0, 3.16, 0.32);
+    roof.rotation.x = 0.14;
     roof.castShadow = true;
+    roof.receiveShadow = true;
     shack.add(roof);
 
-    for (let r = -2; r <= 2; r++) {
-      const rafter = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.1, 2.72), postWoodMat);
-      rafter.position.set(r * 0.72, 2.41, 0.12);
-      rafter.rotation.x = 0.09;
-      shack.add(rafter);
-    }
+    // Stainless serving counter ledge + glass donut display case & colorful glazed donuts
+    const counter = new THREE.Mesh(new THREE.BoxGeometry(3.1, 0.08, 0.68), steelMat);
+    counter.position.set(0, 1.42, 1.38);
+    counter.castShadow = true;
+    shack.add(counter);
 
-    // Serving counter ledge + brackets + recessed interior with donut display & warm hanging bulb
-    const ledge = new THREE.Mesh(new THREE.BoxGeometry(2.35, 0.09, 0.58), trimMat);
-    ledge.position.set(0, 1.08, 1.24);
-    ledge.castShadow = true;
-    shack.add(ledge);
-
-    for (const bx of [-0.9, 0.9]) {
-      const brk = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.34, 0.08), postWoodMat);
-      brk.position.set(bx, 0.9, 1.2);
-      brk.rotation.x = 0.6;
-      shack.add(brk);
-    }
-
-    // Warm illuminated recessed interior counter, back wall, glass donut display cabinet & commercial coffee urn
-    const backWallInterior = new THREE.Mesh(
-      new THREE.BoxGeometry(2.22, 1.1, 0.08),
-      new THREE.MeshStandardMaterial({ color: 0x9e734c, roughness: 0.82 })
+    const interiorBack = new THREE.Mesh(
+      new THREE.BoxGeometry(3.6, 2.1, 0.08),
+      new THREE.MeshStandardMaterial({ color: 0x2b1d14, roughness: 0.92 })
     );
-    backWallInterior.position.set(0, 1.58, 0.25);
-    const interiorFloor = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.08, 1.4), postWoodMat);
-    interiorFloor.position.set(0, 1.04, 0.56);
-    const windowRecessTop = new THREE.Mesh(new THREE.BoxGeometry(2.12, 0.08, 0.76), postWoodMat);
-    windowRecessTop.position.set(0, 2.04, 0.7);
-    shack.add(backWallInterior, interiorFloor, windowRecessTop);
+    interiorBack.position.set(0, 1.65, -1.16);
+    shack.add(interiorBack);
 
-    // Interior warm lamp + subtle point light illuminating the donut cabinet
-    const bulbMat = new THREE.MeshStandardMaterial({
-      color: 0xfff0c4,
-      emissive: 0xffc966,
-      emissiveIntensity: 2.2,
+    // Warm interior tungsten ceiling lantern & pink-frosted donut tray
+    const lanternMat = new THREE.MeshStandardMaterial({
+      color: 0xfff1c9,
+      emissive: 0xffb347,
+      emissiveIntensity: 3.0,
     });
-    const hangingBulb = new THREE.Mesh(new THREE.SphereGeometry(0.065, 10, 8), bulbMat);
-    hangingBulb.position.set(0, 1.9, 0.78);
-    const cord = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.16, 6), darkMat);
-    cord.position.set(0, 1.98, 0.78);
-    const boothGlow = new THREE.PointLight(0xffcb77, 2.2, 5.2, 1.5);
-    boothGlow.position.set(0, 1.78, 0.82);
-    shack.add(hangingBulb, cord, boothGlow);
+    const lanternBulb = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8), lanternMat);
+    lanternBulb.position.set(0, 2.38, 0.35);
+    const lanternShade = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.14, 12), tinRoofMat);
+    lanternShade.position.set(0, 2.48, 0.35);
+    shack.add(lanternBulb, lanternShade);
 
-    // Glass-fronted 2-tier donut display cabinet + glazed donuts
-    const chromeUrnMat = new THREE.MeshStandardMaterial({ color: 0xd8dfe6, roughness: 0.24, metalness: 0.86 });
-    const glassCaseMat = new THREE.MeshPhysicalMaterial({
-      color: 0xe6f7ff,
-      roughness: 0.1,
-      transparent: true,
-      opacity: 0.32,
-    });
-    const caseBase = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.05, 0.36), chromeUrnMat);
-    caseBase.position.set(-0.34, 1.15, 1.08);
-    const caseShelf = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.02, 0.3), chromeUrnMat);
-    caseShelf.position.set(-0.34, 1.32, 1.08);
-    const caseGlass = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.38, 0.34), glassCaseMat);
-    caseGlass.position.set(-0.34, 1.36, 1.08);
-    shack.add(caseBase, caseShelf, caseGlass);
+    const tray = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.05, 0.42), steelMat);
+    tray.position.set(-0.68, 1.48, 1.35);
+    shack.add(tray);
 
-    const glazeMat = new THREE.MeshStandardMaterial({ color: 0xf472b6, roughness: 0.32 });
-    const chocoMat = new THREE.MeshStandardMaterial({ color: 0x4b2a18, roughness: 0.38 });
-    const doughMat = new THREE.MeshStandardMaterial({ color: 0xc98842, roughness: 0.8 });
-    for (let tier = 0; tier < 2; tier++) {
-      for (let d = 0; d < 4; d++) {
-        const donut = new THREE.Mesh(
-          new THREE.TorusGeometry(0.048, 0.019, 8, 14),
-          (d + tier) % 3 === 0 ? glazeMat : (d + tier) % 3 === 1 ? chocoMat : doughMat
-        );
-        donut.rotation.x = Math.PI / 2;
-        donut.position.set(-0.66 + d * 0.21, 1.2 + tier * 0.16, 1.08);
-        shack.add(donut);
-      }
+    const icingColors = [0xf472b6, 0x92400e, 0xfef3c7, 0x38bdf8];
+    const donutGeo = new THREE.TorusGeometry(0.068, 0.032, 8, 12);
+    donutGeo.rotateX(Math.PI / 2);
+    for (let i = 0; i < 4; i++) {
+      const d = new THREE.Mesh(
+        donutGeo,
+        new THREE.MeshStandardMaterial({ color: icingColors[i], roughness: 0.42 })
+      );
+      d.position.set(-1.0 + i * 0.21, 1.53, 1.35);
+      shack.add(d);
     }
 
-    // Stainless commercial drip-coffee urn + red power light + paper cup stack
-    const urnBody = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.12, 0.36, 16), chromeUrnMat);
-    urnBody.position.set(0.62, 1.31, 1.04);
-    const urnLid = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.115, 0.04, 16), darkMat);
-    urnLid.position.set(0.62, 1.5, 1.04);
-    const urnLight = new THREE.Mesh(
-      new THREE.SphereGeometry(0.018, 8, 6),
-      new THREE.MeshStandardMaterial({ color: 0xff3b30, emissive: 0xff2d20, emissiveIntensity: 2.0 })
-    );
-    urnLight.position.set(0.62, 1.24, 1.16);
-    shack.add(urnBody, urnLid, urnLight);
-
-    // Striped red & cream sun canopy projecting over counter ledge
-    const canopyCanvas = document.createElement('canvas');
-    canopyCanvas.width = 256;
-    canopyCanvas.height = 128;
-    const cpCtx = canopyCanvas.getContext('2d')!;
-    for (let i = 0; i < 8; i++) {
-      cpCtx.fillStyle = i % 2 === 0 ? '#C83B1B' : '#F4EAD2';
-      cpCtx.fillRect(i * 32, 0, 32, 128);
-    }
-    const canopyTex = new THREE.CanvasTexture(canopyCanvas);
-    canopyTex.colorSpace = THREE.SRGBColorSpace;
-    const canopyMat = new THREE.MeshStandardMaterial({ map: canopyTex, roughness: 0.82 });
-    const canopy = new THREE.Mesh(new THREE.BoxGeometry(2.54, 0.04, 0.84), canopyMat);
-    canopy.position.set(0, 2.2, 1.44);
-    canopy.rotation.x = 0.28;
-    canopy.castShadow = true;
-    const canopyValance = new THREE.Mesh(new THREE.BoxGeometry(2.54, 0.14, 0.03), canopyMat);
-    canopyValance.position.set(0, 2.03, 1.84);
-    shack.add(canopy, canopyValance);
-
-    // Warm string lights strung under front eave
-    for (let l = -3; l <= 3; l++) {
-      const sBulb = new THREE.Mesh(new THREE.SphereGeometry(0.032, 8, 6), bulbMat);
-      const sag = Math.abs(l) * 0.015;
-      sBulb.position.set(l * 0.42, 2.02 - (0.06 - sag), 1.86);
-      shack.add(sBulb);
-    }
-
-    // Hand-painted plywood signboard
+    // Sculpted Roof Signboard: "KRAZY CAKE — HOT DONUTS & BREW"
     const signCanvas = document.createElement('canvas');
     signCanvas.width = 512;
-    signCanvas.height = 128;
-    const ctx = signCanvas.getContext('2d')!;
-    ctx.fillStyle = '#F2E5C6';
-    ctx.fillRect(0, 0, 512, 128);
-    ctx.fillStyle = 'rgba(138, 92, 48, 0.14)';
-    ctx.fillRect(0, 90, 512, 38);
-    ctx.strokeStyle = '#C83E1B';
-    ctx.lineWidth = 10;
-    ctx.strokeRect(8, 8, 496, 112);
-    ctx.fillStyle = '#B82914';
-    ctx.font = '900 54px Montserrat, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText('KRAZY CAKE', 256, 72);
-    ctx.fillStyle = '#4B3621';
-    ctx.font = '700 22px Inter, sans-serif';
-    ctx.fillText('DONUTS & HOT DRIP - $1', 256, 106);
-
+    signCanvas.height = 160;
+    const sctx = signCanvas.getContext('2d')!;
+    sctx.fillStyle = '#3B1E14';
+    sctx.fillRect(0, 0, 512, 160);
+    sctx.strokeStyle = '#F59E0B';
+    sctx.lineWidth = 10;
+    sctx.strokeRect(8, 8, 496, 144);
+    sctx.fillStyle = '#FDE68A';
+    sctx.font = 'bold 62px sans-serif';
+    sctx.textAlign = 'center';
+    sctx.fillText('KRAZY CAKE', 256, 82);
+    sctx.fillStyle = '#F472B6';
+    sctx.font = 'bold 28px sans-serif';
+    sctx.fillText('HOT DONUTS  •  ROADSIDE BREW', 256, 128);
     const signTex = new THREE.CanvasTexture(signCanvas);
     signTex.colorSpace = THREE.SRGBColorSpace;
-    const sign = new THREE.Mesh(
-      new THREE.BoxGeometry(2.7, 0.68, 0.1),
-      new THREE.MeshStandardMaterial({ map: signTex, color: 0xffffff, roughness: 0.72 })
+
+    const signBoard = new THREE.Mesh(
+      new THREE.BoxGeometry(3.85, 1.15, 0.14),
+      [
+        darkTimberMat,
+        darkTimberMat,
+        darkTimberMat,
+        darkTimberMat,
+        new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.5 }),
+        darkTimberMat,
+      ]
     );
-    sign.position.set(0, 2.9, 1.08);
-    sign.castShadow = true;
-    shack.add(sign);
+    signBoard.position.set(0, 3.85, 1.22);
+    signBoard.castShadow = true;
+    shack.add(signBoard);
 
-    const postGeo = new THREE.BoxGeometry(0.1, 0.56, 0.1);
-    const postL = new THREE.Mesh(postGeo, postWoodMat);
-    postL.position.set(-1.14, 2.62, 1.08);
-    const postR = postL.clone();
-    postR.position.x = 1.14;
-    shack.add(postL, postR);
+    // Warm neon accent bar under signboard (feeds MRT Selective Bloom)
+    this.neonSignMat = new THREE.MeshStandardMaterial({
+      color: 0xffd27d,
+      emissive: 0xf59e0b,
+      emissiveIntensity: 2.5,
+    });
+    const neonBar = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 3.7, 8), this.neonSignMat);
+    neonBar.rotation.z = Math.PI / 2;
+    neonBar.position.set(0, 3.24, 1.32);
+    shack.add(neonBar);
 
-    // Readable Wooden A-Frame Chalkboard Menu with hand-drawn chalk typography & donut art
-    const chalkCanvas = document.createElement('canvas');
-    chalkCanvas.width = 256;
-    chalkCanvas.height = 360;
-    const chCtx = chalkCanvas.getContext('2d')!;
-    chCtx.fillStyle = '#1E2521';
-    chCtx.fillRect(0, 0, 256, 360);
-    // Subtle chalk dust smudge
-    chCtx.fillStyle = 'rgba(255,255,255,0.04)';
-    chCtx.fillRect(16, 16, 224, 328);
-    chCtx.strokeStyle = '#E5DFCE';
-    chCtx.lineWidth = 4;
-    chCtx.strokeRect(14, 14, 228, 332);
-    // Chalk headline
-    chCtx.fillStyle = '#FCD34D';
-    chCtx.font = '900 38px Montserrat, sans-serif';
-    chCtx.textAlign = 'center';
-    chCtx.fillText('$1 DONUTS', 128, 68);
-    chCtx.fillStyle = '#F8FAFC';
-    chCtx.font = '700 24px Inter, sans-serif';
-    chCtx.fillText('HOT DRIP', 128, 108);
-    chCtx.fillStyle = '#FDA4AF';
-    chCtx.font = '700 22px Inter, sans-serif';
-    chCtx.fillText('NO WAIT!', 128, 144);
-    // Hand-drawn chalk glazed donut icon
-    chCtx.strokeStyle = '#F9A8D4';
-    chCtx.lineWidth = 14;
-    chCtx.beginPath();
-    chCtx.arc(128, 226, 42, 0, Math.PI * 2);
-    chCtx.stroke();
-    chCtx.strokeStyle = '#FDE68A';
-    chCtx.lineWidth = 3;
-    chCtx.beginPath();
-    chCtx.arc(128, 226, 22, 0, Math.PI * 2);
-    chCtx.stroke();
-    // Bottom footer
-    chCtx.fillStyle = '#CBD5E1';
-    chCtx.font = 'bold 17px Inter, sans-serif';
-    chCtx.fillText('OPEN ALL SHIFT', 128, 314);
+    // Roadside propane tank + slatted delivery crate + leaning rusty gas can beside shack
+    const propane = createPropaneTankGroup();
+    propane.position.set(2.85, 0, -0.45);
+    propane.rotation.y = Math.PI / 2;
+    propane.scale.setScalar(0.85);
+    shack.add(propane);
 
-    const chalkTex = new THREE.CanvasTexture(chalkCanvas);
-    chalkTex.colorSpace = THREE.SRGBColorSpace;
-    const chalkFrame = new THREE.Group();
-    chalkFrame.position.set(1.88, 0, 1.44);
-    chalkFrame.rotation.y = -0.45;
-    const boardFront = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.94, 0.045), postWoodMat);
-    boardFront.position.set(0, 0.48, 0.14);
-    boardFront.rotation.x = -0.18;
-    boardFront.castShadow = true;
-    const boardFace = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.58, 0.82),
-      new THREE.MeshStandardMaterial({ map: chalkTex, roughness: 0.88 })
-    );
-    boardFace.position.set(0, 0.485, 0.168);
-    boardFace.rotation.x = -0.18;
-    const boardBack = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.94, 0.045), postWoodMat);
-    boardBack.position.set(0, 0.48, -0.14);
-    boardBack.rotation.x = 0.18;
-    chalkFrame.add(boardFront, boardFace, boardBack);
-
-    // Wooden crates, rusted trash drum & shaded roadside picnic table beside Krazy Cake
-    const crate1 = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.56, 0.56), plywoodMat);
-    crate1.position.set(-1.78, 0.28, 0.82);
-    crate1.rotation.y = 0.28;
-    crate1.castShadow = true;
-    const crate2 = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.42, 0.48), postWoodMat);
-    crate2.position.set(-1.75, 0.77, 0.76);
-    crate2.rotation.y = -0.18;
-
-    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.27, 0.27, 0.82, 14), tinMat);
-    barrel.position.set(-2.05, 0.41, -0.2);
-    barrel.castShadow = true;
-
-    const picnic = new THREE.Group();
-    picnic.position.set(2.55, 0, -0.25);
-    picnic.rotation.y = 0.22;
-    const tableTop = new THREE.Mesh(new THREE.BoxGeometry(1.38, 0.07, 0.74), plywoodMat);
-    tableTop.position.y = 0.72;
-    tableTop.castShadow = true;
-    const benchL = new THREE.Mesh(new THREE.BoxGeometry(1.34, 0.06, 0.28), postWoodMat);
-    benchL.position.set(0, 0.42, 0.58);
-    const benchR = benchL.clone();
-    benchR.position.z = -0.58;
-    const umbPole = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.028, 2.28, 10), chromeUrnMat);
-    umbPole.position.y = 1.14;
-    const umbShade = new THREE.Mesh(new THREE.ConeGeometry(1.18, 0.36, 8), canopyMat);
-    umbShade.position.y = 2.22;
-    umbShade.castShadow = true;
-    for (const lx of [-0.52, 0.52]) {
-      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.72, 0.92), postWoodMat);
-      leg.position.set(lx, 0.36, 0);
-      picnic.add(leg);
+    if (detail !== 'low') {
+      const crateParts: THREE.BufferGeometry[] = [];
+      for (const cy of [0.1, 0.34, 0.58]) {
+        crateParts.push(placeGeo(new THREE.BoxGeometry(0.76, 0.14, 0.04), 0, cy, 0.36));
+        crateParts.push(placeGeo(new THREE.BoxGeometry(0.76, 0.14, 0.04), 0, cy, -0.36));
+        crateParts.push(placeGeo(new THREE.BoxGeometry(0.04, 0.14, 0.72), 0.36, cy, 0));
+        crateParts.push(placeGeo(new THREE.BoxGeometry(0.04, 0.14, 0.72), -0.36, cy, 0));
+      }
+      const crateMesh = new THREE.Mesh(mergeStaticGeometries(crateParts), woodWallMat);
+      crateMesh.position.set(-2.55, 0, 0.5);
+      crateMesh.rotation.y = 0.25;
+      crateMesh.castShadow = true;
+      shack.add(crateMesh);
     }
-    picnic.add(tableTop, benchL, benchR, umbPole, umbShade);
-
-    shack.add(chalkFrame, crate1, crate2, barrel, picnic);
 
     this.group.add(shack);
   }
 
-  private buildInstancedDesertClutter(clutterScale: number): void {
-    // 1. Multi-Tier Stratified Sandstone Mesas (3 stacked tiers per landmark!)
-    const mesaMat = createSandstonePBRMaterial({ repeatX: 3, repeatY: 2 });
-    const mesaCoords: [number, number, number, number][] = [
-      [27, -18, 1.45, 1.25],
-      [35, 14, 1.75, 1.55],
-      [19, -35, 1.3, 1.15],
-      [-28, -22, 1.85, 1.45],
-      [-32, 18, 1.55, 1.25],
-      [43, -4, 2.2, 1.75],
-      [12, 33, 1.45, 1.15],
-      [-18, -36, 1.6, 1.3],
-    ];
+  private buildRoadsideMileageSign(detail: 'low' | 'medium' | 'high'): void {
+    const signGroup = new THREE.Group();
+    signGroup.position.set(17.5, 0, 4.6);
+    signGroup.rotation.y = -0.35;
 
-    const baseGeo = new THREE.CylinderGeometry(4.4, 7.2, 3.2, 9);
-    const midGeo = new THREE.CylinderGeometry(3.4, 4.3, 3.6, 8);
-    const capGeo = new THREE.CylinderGeometry(3.1, 3.3, 1.4, 8);
+    const postMat = createWoodPBRMaterial({ baseHex: '#6E5038', grainHex: '#3A2618', weathered: true });
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.09, 3.1, detail === 'low' ? 6 : 10), postMat);
+    post.position.y = 1.55;
+    post.castShadow = true;
+    signGroup.add(post);
 
-    const bases = new THREE.InstancedMesh(baseGeo, mesaMat, mesaCoords.length);
-    const mids = new THREE.InstancedMesh(midGeo, mesaMat, mesaCoords.length);
-    const caps = new THREE.InstancedMesh(capGeo, mesaMat, mesaCoords.length);
-
-    const dummy = new THREE.Object3D();
-    const tint = new THREE.Color();
-    mesaCoords.forEach(([x, z, sx, sy], i) => {
-      const rotY = i * 1.15;
-      tint.setHex(i % 2 === 0 ? 0xf2e4d8 : 0xdcc2b0);
-
-      dummy.position.set(x, 1.55 * sy, z);
-      dummy.scale.set(sx, sy, sx * 0.88);
-      dummy.rotation.set(0, rotY, 0);
-      dummy.updateMatrix();
-      bases.setMatrixAt(i, dummy.matrix);
-      bases.setColorAt(i, tint);
-
-      dummy.position.set(x + 0.35 * sx, 4.7 * sy, z - 0.25 * sx);
-      dummy.scale.set(sx * 0.96, sy, sx * 0.85);
-      dummy.rotation.set(0, rotY + 0.2, 0);
-      dummy.updateMatrix();
-      mids.setMatrixAt(i, dummy.matrix);
-      mids.setColorAt(i, tint);
-
-      dummy.position.set(x + 0.4 * sx, 7.05 * sy, z - 0.25 * sx);
-      dummy.scale.set(sx * 0.95, sy, sx * 0.84);
-      dummy.rotation.set(0, rotY + 0.35, 0);
-      dummy.updateMatrix();
-      caps.setMatrixAt(i, dummy.matrix);
-      caps.setColorAt(i, tint);
-    });
-    bases.computeBoundingSphere();
-    mids.computeBoundingSphere();
-    caps.computeBoundingSphere();
-    this.group.add(bases, mids, caps);
-
-    // 2. Sculpted Sandstone Boulders (InstancedMesh with stratified normal map)
-    const rockCount = Math.max(24, Math.round(58 * clutterScale));
-    const rockGeo = new THREE.DodecahedronGeometry(0.68, 1);
-    const rocks = new THREE.InstancedMesh(rockGeo, mesaMat, rockCount);
-    let seed = 42;
-    const rand = () => {
-      seed = (seed * 16807) % 2147483647;
-      return (seed - 1) / 2147483646;
+    const makeArrowPlank = (text: string, y: number, rotY: number) => {
+      const c = document.createElement('canvas');
+      c.width = 256;
+      c.height = 64;
+      const ctx = c.getContext('2d')!;
+      ctx.fillStyle = '#D9C5A0';
+      ctx.fillRect(0, 0, 256, 64);
+      ctx.strokeStyle = '#3B2818';
+      ctx.lineWidth = 4;
+      ctx.strokeRect(3, 3, 250, 58);
+      ctx.fillStyle = '#2B1D12';
+      ctx.font = 'bold 26px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(text, 128, 42);
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      const plank = new THREE.Mesh(
+        new THREE.BoxGeometry(1.45, 0.32, 0.05),
+        new THREE.MeshStandardMaterial({ map: tex, roughness: 0.78 })
+      );
+      plank.position.set(0.2, y, 0.08);
+      plank.rotation.y = rotY;
+      plank.castShadow = true;
+      signGroup.add(plank);
     };
-    for (let i = 0; i < rockCount; i++) {
-      const ang = rand() * Math.PI * 2;
-      const dist = 10 + rand() * 44;
-      const s = 0.45 + rand() * 1.65;
-      dummy.position.set(Math.cos(ang) * dist, s * 0.26, Math.sin(ang) * dist);
-      dummy.scale.set(s * 1.35, s * 0.68, s);
-      dummy.rotation.set(rand(), rand() * Math.PI, rand());
-      dummy.updateMatrix();
-      rocks.setMatrixAt(i, dummy.matrix);
-    }
-    rocks.computeBoundingSphere();
-    this.group.add(rocks);
 
-    // 3. Procedural Ribbed Saguaro Cacti with Iconic Curved Arms (visible out RV window & title orbit)
-    const cactusMat = new THREE.MeshStandardMaterial({ color: 0x4b6e3d, roughness: 0.88, metalness: 0.02 });
-    const saguaroCoords: [number, number, number, number][] = [
-      [11.8, 3.8, 1.05, 0.4],
-      [15.4, -7.2, 1.25, -0.7],
-      [14.2, 9.6, 0.95, 1.2],
-      [-7.8, -8.5, 1.15, 2.1],
-      [-9.5, 6.4, 1.2, -1.4],
-      [18.2, 2.2, 1.3, 0.15],
-      [9.4, -10.8, 0.9, 0.8],
-      [-13.5, -1.5, 1.1, 2.6],
-    ];
-    for (const [cx, cz, scale, rotY] of saguaroCoords) {
-      const sag = new THREE.Group();
-      sag.position.set(cx, 0, cz);
-      sag.rotation.y = rotY;
-      sag.scale.setScalar(scale);
-
-      const trunk = new THREE.Mesh(new THREE.CapsuleGeometry(0.18, 2.35, 6, 10), cactusMat);
-      trunk.position.y = 1.32;
-      trunk.castShadow = true;
-      sag.add(trunk);
-
-      // Left & right curving saguaro arms
-      const armLOut = new THREE.Mesh(new THREE.CapsuleGeometry(0.12, 0.42, 4, 8), cactusMat);
-      armLOut.rotation.z = Math.PI / 2;
-      armLOut.position.set(-0.34, 1.35, 0);
-      const armLUp = new THREE.Mesh(new THREE.CapsuleGeometry(0.12, 0.78, 4, 8), cactusMat);
-      armLUp.position.set(-0.55, 1.78, 0);
-
-      const armROut = new THREE.Mesh(new THREE.CapsuleGeometry(0.11, 0.36, 4, 8), cactusMat);
-      armROut.rotation.z = Math.PI / 2;
-      armROut.position.set(0.32, 1.68, 0);
-      const armRUp = new THREE.Mesh(new THREE.CapsuleGeometry(0.11, 0.62, 4, 8), cactusMat);
-      armRUp.position.set(0.5, 2.02, 0);
-
-      sag.add(armLOut, armLUp, armROut, armRUp);
-      this.group.add(sag);
-    }
-
-    // 4. Layered Desert Sagebrush & Dry Yucca Scrub (InstancedMesh)
-    const bushCount = Math.max(30, Math.round(78 * clutterScale));
-    const bushGeo = new THREE.DodecahedronGeometry(0.4, 1);
-    const bushMat = new THREE.MeshStandardMaterial({ color: 0x677346, roughness: 0.96 });
-    const bushes = new THREE.InstancedMesh(bushGeo, bushMat, bushCount);
-    for (let i = 0; i < bushCount; i++) {
-      const ang = rand() * Math.PI * 2;
-      const dist = 7.5 + rand() * 44;
-      const x = Math.cos(ang) * dist;
-      const z = Math.sin(ang) * dist;
-      if (x > 0.5 && x < 8.5 && z > -4.2 && z < 3.4) {
-        dummy.position.set(x + 12, 0.24, z + 8);
-      } else {
-        dummy.position.set(x, 0.24, z);
-      }
-      const s = 0.6 + rand() * 0.95;
-      dummy.scale.set(s * 1.25, s * 0.72, s);
-      dummy.rotation.set(0, rand() * Math.PI, 0);
-      dummy.updateMatrix();
-      bushes.setMatrixAt(i, dummy.matrix);
-      tint.setHex(i % 3 === 0 ? 0x5c693d : i % 3 === 1 ? 0x767a48 : 0x8d7f4b);
-      bushes.setColorAt(i, tint);
-    }
-    bushes.computeBoundingSphere();
-    this.group.add(bushes);
+    makeArrowPlank('ABQ  14 MI ->', 2.68, 0.14);
+    makeArrowPlank('<- TOHAJIILEE', 2.24, -0.18);
+    this.group.add(signGroup);
   }
 
-  private buildHighwayPolesAndTraffic(): void {
-    const poleMat = createWoodPBRMaterial({ baseHex: '#4F3E30', grainHex: '#2C2017', plankCount: 4, weathered: true });
-    const insulatorMat = new THREE.MeshStandardMaterial({ color: 0x90d5d8, roughness: 0.25, metalness: 0.15 });
-    const wireMat = new THREE.MeshBasicMaterial({ color: 0x1c1917 });
+  private buildHighwayCruisers(detail: 'low' | 'medium' | 'high'): void {
+    const bundle = createSculptedSedanGeometryBundle(detail === 'high' ? 'medium' : 'low');
+    const paints = [0xb84a39, 0x3b5c76, 0xc9b58f, 0x3d4849];
+    const glassMat = new THREE.MeshStandardMaterial({ color: 0x16222c, roughness: 0.18, metalness: 0.5 });
+    const tireMat = new THREE.MeshStandardMaterial({ color: 0x141618, roughness: 0.92 });
+    const chromeMat = new THREE.MeshStandardMaterial({ color: 0xc2ccd4, roughness: 0.3, metalness: 0.85 });
+    const headMat = new THREE.MeshStandardMaterial({
+      color: 0xfff8dc,
+      emissive: 0xffe49e,
+      emissiveIntensity: 2.2,
+    });
+    const tailMat = new THREE.MeshStandardMaterial({
+      color: 0xdc2626,
+      emissive: 0xef4444,
+      emissiveIntensity: 2.4,
+    });
 
-    const poleGeo = new THREE.CylinderGeometry(0.095, 0.13, 6.4, 8);
-    const armGeo = new THREE.BoxGeometry(1.7, 0.11, 0.11);
-    const braceGeo = new THREE.BoxGeometry(0.05, 0.72, 0.05);
-    const poleZPositions: number[] = [];
-
-    for (let i = -3; i <= 3; i++) {
-      const pz = i * 12;
-      poleZPositions.push(pz);
-      const pole = new THREE.Group();
-      pole.position.set(22, 0, pz);
-      const trunk = new THREE.Mesh(poleGeo, poleMat);
-      trunk.position.y = 3.2;
-      const arm = new THREE.Mesh(armGeo, poleMat);
-      arm.position.y = 5.7;
-      const braceL = new THREE.Mesh(braceGeo, poleMat);
-      braceL.position.set(-0.34, 5.4, 0);
-      braceL.rotation.z = -0.68;
-      const braceR = new THREE.Mesh(braceGeo, poleMat);
-      braceR.position.set(0.34, 5.4, 0);
-      braceR.rotation.z = 0.68;
-      pole.add(trunk, arm, braceL, braceR);
-
-      for (const ix of [-0.68, 0.68]) {
-        const ins = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.05, 0.12, 8), insulatorMat);
-        ins.position.set(ix, 5.82, 0);
-        pole.add(ins);
-      }
-      this.group.add(pole);
-    }
-
-    // Sagging catenary power cables connecting every consecutive pole
-    for (let i = 0; i < poleZPositions.length - 1; i++) {
-      const z0 = poleZPositions[i];
-      const z1 = poleZPositions[i + 1];
-      for (const ix of [-0.68, 0.68]) {
-        const curve = new THREE.CatmullRomCurve3([
-          new THREE.Vector3(22 + ix, 5.84, z0),
-          new THREE.Vector3(22 + ix, 5.32, (z0 + z1) * 0.5),
-          new THREE.Vector3(22 + ix, 5.84, z1),
-        ]);
-        const wire = new THREE.Mesh(new THREE.TubeGeometry(curve, 10, 0.016, 4, false), wireMat);
-        this.group.add(wire);
-      }
-    }
-
-    // Distant Route 66 asphalt highway with dashed yellow centerline
-    const roadCanvas = document.createElement('canvas');
-    roadCanvas.width = 256;
-    roadCanvas.height = 512;
-    const rCtx = roadCanvas.getContext('2d')!;
-    rCtx.fillStyle = '#33302E';
-    rCtx.fillRect(0, 0, 256, 512);
-    // White edge lines
-    rCtx.fillStyle = '#D6D3CE';
-    rCtx.fillRect(14, 0, 8, 512);
-    rCtx.fillRect(234, 0, 8, 512);
-    // Dashed yellow center stripe
-    rCtx.fillStyle = '#E5B43B';
-    for (let y = 0; y < 512; y += 96) {
-      rCtx.fillRect(123, y + 12, 10, 52);
-    }
-    const roadTex = new THREE.CanvasTexture(roadCanvas);
-    roadTex.colorSpace = THREE.SRGBColorSpace;
-    roadTex.wrapS = THREE.RepeatWrapping;
-    roadTex.wrapT = THREE.RepeatWrapping;
-    roadTex.repeat.set(1, 14);
-
-    const road = new THREE.Mesh(
-      new THREE.PlaneGeometry(5.2, 118),
-      new THREE.MeshStandardMaterial({ map: roadTex, color: 0xffffff, roughness: 0.9 })
-    );
-    road.rotation.x = -Math.PI / 2;
-    road.position.set(25.8, 0.03, 0);
-    this.group.add(road);
-
-    // Multi-part highway cars (body + cab + headlights + taillights)
-    const carColors = [0x8c3b2b, 0x3b586e, 0xc7a35b, 0x48564a];
-    const headLightMat = new THREE.MeshStandardMaterial({ color: 0xfff3c4, emissive: 0xffd07a, emissiveIntensity: 1.9 });
-    const tailLightMat = new THREE.MeshStandardMaterial({ color: 0xff4b3a, emissive: 0xff2c20, emissiveIntensity: 1.9 });
-    const glassMat = new THREE.MeshStandardMaterial({ color: 0x182128, roughness: 0.2, metalness: 0.5 });
-
-    for (let i = 0; i < 4; i++) {
-      const dir = i % 2 === 0 ? 1 : -1;
+    const carCount = this.liveFxEnabled ? 4 : 2;
+    for (let i = 0; i < carCount; i++) {
       const car = new THREE.Group();
-      const bodyMat = new THREE.MeshStandardMaterial({ color: carColors[i], roughness: 0.42, metalness: 0.45 });
-      const hull = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.48, 2.45), bodyMat);
-      hull.position.y = 0.42;
-      const cab = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.42, 1.25), glassMat);
-      cab.position.set(0, 0.82, -0.1);
-      const frontL = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.12, 0.08), headLightMat);
-      frontL.position.set(-0.36, 0.44, 1.24);
-      const frontR = frontL.clone();
-      frontR.position.x = 0.36;
-      const rearL = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.12, 0.08), tailLightMat);
-      rearL.position.set(-0.36, 0.44, -1.24);
-      const rearR = rearL.clone();
-      rearR.position.x = 0.36;
-      car.add(hull, cab, frontL, frontR, rearL, rearR);
-
+      const bodyMat = new THREE.MeshStandardMaterial({
+        color: paints[i % paints.length],
+        roughness: 0.42,
+        metalness: 0.45,
+      });
+      car.add(
+        new THREE.Mesh(bundle.bodyGeo, bodyMat),
+        new THREE.Mesh(bundle.glassGeo, glassMat),
+        new THREE.Mesh(bundle.tireGeo, tireMat),
+        new THREE.Mesh(bundle.trimGeo, chromeMat),
+        new THREE.Mesh(bundle.headlightGeo, headMat),
+        new THREE.Mesh(bundle.taillightGeo, tailMat)
+      );
+      const dir = i % 2 === 0 ? 1 : -1;
+      const laneX = dir > 0 ? 35.8 : 32.2;
+      car.position.set(laneX, 0.03, -55 + i * 32);
       car.rotation.y = dir > 0 ? 0 : Math.PI;
-      car.position.set(dir > 0 ? 24.6 : 27.0, 0, (i - 1.5) * 28);
       this.group.add(car);
-      this.trafficCars.push({ group: car, speed: 9.5 + i * 2.0, dir });
+      this.cruisers.push({
+        group: car,
+        speed: 13 + (i % 3) * 3.5,
+        dir,
+        zStart: -68,
+        zEnd: 68,
+      });
     }
   }
 
-  override update(dt: number): void {
-    for (const car of this.trafficCars) {
-      car.group.position.z += car.dir * car.speed * dt;
-      if (car.group.position.z > 54) car.group.position.z = -54;
-      if (car.group.position.z < -54) car.group.position.z = 54;
+  private buildDesertAtmosphereFX(rand: () => number): void {
+    // 1. Rolling wireframe desert tumbleweeds along highway verge
+    const twigMat = new THREE.MeshStandardMaterial({ color: 0x8f6b43, roughness: 0.94 });
+    for (let i = 0; i < 3; i++) {
+      const tw = createTumbleweedMesh(twigMat);
+      const baseX = 21 + i * 3.2;
+      tw.position.set(baseX, 0.46, -28 + i * 24);
+      tw.scale.setScalar(0.75 + rand() * 0.45);
+      this.group.add(tw);
+      this.tumbleweeds.push({
+        mesh: tw,
+        baseX,
+        speed: 2.4 + rand() * 1.4,
+        phase: rand() * Math.PI * 2,
+      });
+    }
+
+    // 2. Sunlit drifting desert dust motes (Points cloud)
+    const count = 110;
+    const pos = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      pos[i * 3] = 5 + rand() * 34;
+      pos[i * 3 + 1] = 0.4 + rand() * 6.5;
+      pos[i * 3 + 2] = (rand() - 0.5) * 44;
+    }
+    const dustGeo = new THREE.BufferGeometry();
+    dustGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    const dustMat = new THREE.PointsMaterial({
+      color: 0xf7d7a6,
+      size: 0.14,
+      transparent: true,
+      opacity: 0.46,
+      depthWrite: false,
+    });
+    this.dustPoints = new THREE.Points(dustGeo, dustMat);
+    this.group.add(this.dustPoints);
+
+    // 3. Subtle translucent desert heat shimmer ribbon hovering over hot highway blacktop
+    const shimmerMat = new THREE.MeshBasicMaterial({
+      color: 0xffe4b5,
+      transparent: true,
+      opacity: 0.08,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.heatShimmerMesh = new THREE.Mesh(new THREE.PlaneGeometry(7.2, 80, 2, 16), shimmerMat);
+    this.heatShimmerMesh.rotation.x = -Math.PI / 2;
+    this.heatShimmerMesh.position.set(34, 0.35, 0);
+    this.group.add(this.heatShimmerMesh);
+  }
+
+  update(dt: number, elapsed: number): void {
+    if (!this.liveFxEnabled) return;
+
+    // Sculpted highway traffic flow
+    for (const c of this.cruisers) {
+      c.group.position.z += c.dir * c.speed * dt;
+      if (c.dir > 0 && c.group.position.z > c.zEnd) {
+        c.group.position.z = c.zStart;
+      } else if (c.dir < 0 && c.group.position.z < c.zStart) {
+        c.group.position.z = c.zEnd;
+      }
+    }
+
+    // Rolling tumbleweeds bouncing gently across the desert verge
+    for (const tw of this.tumbleweeds) {
+      tw.mesh.position.z += tw.speed * dt;
+      if (tw.mesh.position.z > 36) tw.mesh.position.z = -36;
+      tw.mesh.rotation.x += tw.speed * dt * 1.9;
+      tw.mesh.rotation.z += dt * 0.8;
+      tw.mesh.position.y = 0.44 + Math.abs(Math.sin(elapsed * 3.1 + tw.phase)) * 0.24;
+      tw.mesh.position.x = tw.baseX + Math.sin(elapsed * 0.7 + tw.phase) * 1.2;
+    }
+
+    // Subtle drifting desert dust motes
+    if (this.dustPoints) {
+      const posAttr = this.dustPoints.geometry.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < posAttr.count; i++) {
+        let z = posAttr.getZ(i) + dt * 1.25;
+        if (z > 22) z = -22;
+        const y = posAttr.getY(i) + Math.sin(elapsed * 1.4 + i) * dt * 0.14;
+        posAttr.setZ(i, z);
+        posAttr.setY(i, Math.max(0.3, Math.min(7.2, y)));
+      }
+      posAttr.needsUpdate = true;
+    }
+
+    // Subtle heat shimmer & Krazy Cake warm neon pulse
+    if (this.heatShimmerMesh) {
+      const mat = this.heatShimmerMesh.material as THREE.MeshBasicMaterial;
+      mat.opacity = 0.055 + Math.sin(elapsed * 4.2) * 0.025;
+      this.heatShimmerMesh.position.y = 0.34 + Math.sin(elapsed * 3.6) * 0.04;
+    }
+    if (this.neonSignMat) {
+      const buzz = Math.sin(elapsed * 29) > 0.94 ? 1.4 : 2.55;
+      this.neonSignMat.emissiveIntensity = buzz;
+    }
+    // Gentle desert breeze sway on power lines
+    for (let i = 0; i < this.swayWires.length; i++) {
+      this.swayWires[i].rotation.z = Math.sin(elapsed * 1.15 + i * 0.8) * 0.008;
     }
   }
 }
