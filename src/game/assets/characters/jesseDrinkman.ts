@@ -1,7 +1,11 @@
 import * as THREE from 'three/webgpu';
 import { disposeObject3D } from '../../core/disposeUtils';
 import { createFabricPBRMaterial } from '../../core/ProceduralPBRFactory';
-import { createBaseHumanoidRig, updateRigBlinkingAndBreath } from './characterUtils';
+import {
+  createBaseHumanoidRig,
+  updateHeadLookAt,
+  updateRigBlinkingAndBreath,
+} from './characterUtils';
 
 export const JESSE_PALETTE = {
   hoodieYellow: 0xdfb424,
@@ -28,6 +32,7 @@ export interface JesseDrinkmanRig {
   setStereoBPM: (bpm: number, playing: boolean) => void;
   setActionMode: (action: JesseAnimAction) => void;
   setLookTargetYaw: (yawOffset: number) => void;
+  setLookTargetWorld: (worldPos: THREE.Vector3 | null) => void;
   triggerFistPump: (onPeak?: () => void) => void;
   setJaneWaiting: (waiting: boolean, side?: number) => void;
   setTutorialCue: (talking: boolean, pointing?: boolean) => void;
@@ -174,6 +179,8 @@ export function createJesseDrinkmanRig(): JesseDrinkmanRig {
   let stereoPlaying = true;
   let actionMode: JesseAnimAction = 'groove';
   let lookTargetYaw = 0;
+  const lookWorldPos = new THREE.Vector3();
+  let hasLookWorldPos = false;
   let fistPumpTime = -1;
   let fistPeakCb: (() => void) | null = null;
   let fistPeakFired = false;
@@ -193,6 +200,14 @@ export function createJesseDrinkmanRig(): JesseDrinkmanRig {
     },
     setLookTargetYaw(yawOffset) {
       lookTargetYaw = Math.max(-0.75, Math.min(0.75, yawOffset));
+    },
+    setLookTargetWorld(worldPos) {
+      if (worldPos) {
+        lookWorldPos.copy(worldPos);
+        hasLookWorldPos = true;
+      } else {
+        hasLookWorldPos = false;
+      }
     },
     triggerFistPump(onPeak) {
       fistPumpTime = 0;
@@ -315,8 +330,12 @@ export function createJesseDrinkmanRig(): JesseDrinkmanRig {
       parts.hips.position.y += (hipY - parts.hips.position.y) * k;
       parts.torso.rotation.x += (torsoX - parts.torso.rotation.x) * k;
       parts.torso.rotation.y += (torsoY - parts.torso.rotation.y) * k;
-      parts.head.rotation.x += (headX - parts.head.rotation.x) * k;
-      parts.head.rotation.y += (headY - parts.head.rotation.y) * k;
+      if (hasLookWorldPos && actionMode !== 'walk') {
+        updateHeadLookAt(parts, lookWorldPos, dt, 0.62, 0.3);
+      } else {
+        parts.head.rotation.x += (headX - parts.head.rotation.x) * k;
+        parts.head.rotation.y += (headY - parts.head.rotation.y) * k;
+      }
 
       parts.armL.rotation.x += (armLX - parts.armL.rotation.x) * k;
       parts.armL.rotation.z += (armLZ - parts.armL.rotation.z) * k;

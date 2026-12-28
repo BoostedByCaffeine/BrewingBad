@@ -126,6 +126,13 @@ export interface SaveDataV1 {
     muted: boolean;
     bloomEnabled: boolean;
     vignetteEnabled: boolean;
+    aoEnabled: boolean;
+    ssrEnabled: boolean;
+    colorGradingEnabled: boolean;
+    filmGrainEnabled: boolean;
+    dofEnabled: boolean;
+    dynamicResEnabled: boolean;
+    volumetricsEnabled: boolean;
     walterOutfit: 'hazmat' | 'olive';
     jesseAutoPrep: boolean;
     hapticsEnabled: boolean;
@@ -308,6 +315,8 @@ export interface GameSnapshot {
   twinsIcons: string[];
   // Performance & watchdog
   fps: number;
+  drawCalls: number;
+  resolutionScale: number;
   lowFpsWarning: boolean;
   rendererBackend: 'WebGPU' | 'WebGL2';
 }

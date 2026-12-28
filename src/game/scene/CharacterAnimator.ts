@@ -3,6 +3,7 @@ import { disposeObject3D } from '../core/disposeUtils';
 import { createFabricPBRMaterial } from '../core/ProceduralPBRFactory';
 import {
   createBaseHumanoidRig,
+  updateHeadLookAt,
   updateRigBlinkingAndBreath,
   type HumanoidRigParts,
 } from '../assets/characters/characterUtils';
@@ -12,8 +13,33 @@ export interface AnimatedGenericCustomer {
   group: THREE.Group;
   setWalking: (walking: boolean) => void;
   setWithdrawalJitter: (intensity: number) => void;
+  setLookTarget?: (worldPos: THREE.Vector3 | null) => void;
+  setCarryingCup?: (carrying: boolean) => void;
+  triggerAngryRecoil?: () => void;
   update: (dt: number, elapsed: number) => void;
   dispose: () => void;
+}
+
+function buildTakeawayCoffeeCup(): THREE.Group {
+  const cup = new THREE.Group();
+  const body = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.036, 0.028, 0.095, 14),
+    new THREE.MeshStandardMaterial({ color: 0xfaf7f2, roughness: 0.44 })
+  );
+  const sleeve = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.035, 0.031, 0.038, 14),
+    new THREE.MeshStandardMaterial({ color: 0x0b5d34, roughness: 0.72 })
+  );
+  const lid = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.038, 0.038, 0.012, 14),
+    new THREE.MeshStandardMaterial({ color: 0x1e2428, roughness: 0.48 })
+  );
+  lid.position.y = 0.052;
+  cup.add(body, sleeve, lid);
+  cup.position.set(0, -0.04, 0.035);
+  cup.rotation.x = Math.PI * 0.48;
+  cup.visible = false;
+  return cup;
 }
 
 function makeContouredTorsoShell(
@@ -291,8 +317,16 @@ export function createGenericCustomerRig(palette: WardrobePalette): AnimatedGene
   addLayeredOutfit(parts, palette);
   addHeadwearAndEyewear(parts, palette);
 
+  // Periodic-green sleeved takeaway coffee cup attached to right hand (visible once served!)
+  const takeawayCup = buildTakeawayCoffeeCup();
+  parts.handR.add(takeawayCup);
+
   let walking = false;
   let jitter = 0;
+  let carryingCup = false;
+  let angryRecoilTimer = 0;
+  const lookTargetPos = new THREE.Vector3();
+  let hasLookTarget = false;
 
   return {
     group: parts.root,
@@ -302,8 +336,27 @@ export function createGenericCustomerRig(palette: WardrobePalette): AnimatedGene
     setWithdrawalJitter(intensity) {
       jitter = Math.max(0, Math.min(1, intensity));
     },
+    setLookTarget(worldPos) {
+      if (worldPos) {
+        lookTargetPos.copy(worldPos);
+        hasLookTarget = true;
+      } else {
+        hasLookTarget = false;
+      }
+    },
+    setCarryingCup(carrying) {
+      carryingCup = carrying;
+      takeawayCup.visible = carrying;
+    },
+    triggerAngryRecoil() {
+      angryRecoilTimer = 0.65;
+    },
     update(dt, elapsed) {
       updateRigBlinkingAndBreath(parts, dt, elapsed);
+
+      if (angryRecoilTimer > 0) {
+        angryRecoilTimer = Math.max(0, angryRecoilTimer - dt);
+      }
 
       if (walking) {
         const stride = Math.sin(elapsed * 8.4);
@@ -314,9 +367,24 @@ export function createGenericCustomerRig(palette: WardrobePalette): AnimatedGene
         parts.shinL.rotation.x = Math.max(0, -stride) * 0.52;
         parts.shinR.rotation.x = Math.max(0, stride) * 0.52;
         parts.armL.rotation.x = -stride * 0.34;
-        parts.armR.rotation.x = stride * 0.34;
         parts.forearmL.rotation.x = -0.28 - Math.max(0, stride) * 0.22;
-        parts.forearmR.rotation.x = -0.28 - Math.max(0, -stride) * 0.22;
+        if (carryingCup) {
+          // Hold served periodic-green coffee cup up steadily while walking off
+          parts.armR.rotation.x = -0.58 + Math.sin(elapsed * 4.2) * 0.03;
+          parts.forearmR.rotation.x = -0.96;
+        } else {
+          parts.armR.rotation.x = stride * 0.34;
+          parts.forearmR.rotation.x = -0.28 - Math.max(0, -stride) * 0.22;
+        }
+        if (angryRecoilTimer > 0) {
+          parts.head.rotation.y = Math.sin(angryRecoilTimer * 28) * 0.36;
+          parts.head.rotation.x = -0.08;
+        } else if (hasLookTarget && !carryingCup) {
+          updateHeadLookAt(parts, lookTargetPos, dt, 0.48, 0.22);
+        } else {
+          parts.head.rotation.y *= 1 - Math.exp(-6 * dt);
+          parts.head.rotation.x *= 1 - Math.exp(-6 * dt);
+        }
       } else {
         parts.hips.position.y = 0.92 * palette.heightScale;
         parts.legL.rotation.x = 0;
@@ -325,14 +393,20 @@ export function createGenericCustomerRig(palette: WardrobePalette): AnimatedGene
         parts.shinR.rotation.x = 0;
 
         const tremor = jitter > 0 ? Math.sin(elapsed * 36) * 0.042 * jitter : 0;
-        const idleLook = Math.sin(elapsed * 1.15) * 0.14;
-        parts.torso.rotation.z = tremor;
+        const weightShift = Math.sin(elapsed * 0.85) * 0.018;
+        parts.torso.rotation.z = tremor + weightShift;
         parts.head.rotation.z = -tremor * 1.25;
-        parts.head.rotation.y = idleLook;
+        if (angryRecoilTimer > 0) {
+          parts.head.rotation.y = Math.sin(angryRecoilTimer * 28) * 0.38;
+        } else if (hasLookTarget) {
+          updateHeadLookAt(parts, lookTargetPos, dt, 0.62, 0.3);
+        } else {
+          parts.head.rotation.y = Math.sin(elapsed * 1.15) * 0.14;
+        }
         parts.armL.rotation.x = -0.24 + tremor * 1.8;
-        parts.armR.rotation.x = -0.32 + Math.sin(elapsed * 1.9) * 0.05 - tremor * 1.8;
+        parts.armR.rotation.x = carryingCup ? -0.62 : -0.32 + Math.sin(elapsed * 1.9) * 0.05 - tremor * 1.8;
         parts.forearmL.rotation.x = -0.45 - jitter * 0.35;
-        parts.forearmR.rotation.x = -0.52 - jitter * 0.35;
+        parts.forearmR.rotation.x = carryingCup ? -0.96 : -0.52 - jitter * 0.35;
       }
     },
     dispose() {
@@ -411,7 +485,15 @@ export function createJolzAndDuminikiRig(): AnimatedGenericCustomer {
 
   group.add(jolz.root, duminiki.root);
 
+  const cupJ = buildTakeawayCoffeeCup();
+  const cupD = buildTakeawayCoffeeCup();
+  jolz.handR.add(cupJ);
+  duminiki.handR.add(cupD);
+
   let walking = false;
+  let carryingCup = false;
+  const lookTargetPos = new THREE.Vector3();
+  let hasLookTarget = false;
 
   return {
     group,
@@ -420,6 +502,19 @@ export function createJolzAndDuminikiRig(): AnimatedGenericCustomer {
     },
     setWithdrawalJitter() {
       // Jolz & Duminiki stay calm and patient
+    },
+    setLookTarget(worldPos) {
+      if (worldPos) {
+        lookTargetPos.copy(worldPos);
+        hasLookTarget = true;
+      } else {
+        hasLookTarget = false;
+      }
+    },
+    setCarryingCup(carrying) {
+      carryingCup = carrying;
+      cupJ.visible = carrying;
+      cupD.visible = carrying;
     },
     update(dt, elapsed) {
       updateRigBlinkingAndBreath(jolz, dt, elapsed);
@@ -435,6 +530,12 @@ export function createJolzAndDuminikiRig(): AnimatedGenericCustomer {
         duminiki.legR.rotation.x = s * 0.4;
         duminiki.shinL.rotation.x = Math.max(0, s) * 0.48;
         duminiki.shinR.rotation.x = Math.max(0, -s) * 0.48;
+        if (carryingCup) {
+          jolz.armR.rotation.x = -0.55;
+          jolz.forearmR.rotation.x = -0.92;
+          duminiki.armR.rotation.x = -0.55;
+          duminiki.forearmR.rotation.x = -0.92;
+        }
       } else {
         jolz.legL.rotation.x = 0;
         jolz.legR.rotation.x = 0;
@@ -444,8 +545,13 @@ export function createJolzAndDuminikiRig(): AnimatedGenericCustomer {
         duminiki.legR.rotation.x = 0;
         duminiki.shinL.rotation.x = 0;
         duminiki.shinR.rotation.x = 0;
-        jolz.head.rotation.y = Math.sin(elapsed * 1.4) * 0.18;
-        duminiki.head.rotation.y = -Math.sin(elapsed * 1.4) * 0.18;
+        if (hasLookTarget) {
+          updateHeadLookAt(jolz, lookTargetPos, dt, 0.56, 0.25);
+          updateHeadLookAt(duminiki, lookTargetPos, dt, 0.56, 0.25);
+        } else {
+          jolz.head.rotation.y = Math.sin(elapsed * 1.4) * 0.18;
+          duminiki.head.rotation.y = -Math.sin(elapsed * 1.4) * 0.18;
+        }
         jolz.forearmL.rotation.x = -0.35;
         duminiki.forearmR.rotation.x = -0.35;
       }

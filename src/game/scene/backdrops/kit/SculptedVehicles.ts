@@ -279,7 +279,9 @@ export function createTwinsHeroSedan(detail: DetailTier): {
 } {
   const group = new THREE.Group();
   group.name = 'TwinsHeroMatteBlackSedan';
-  group.add(createContactShadowDisc(2.75, 0.56));
+  const twinsShadow = createContactShadowDisc(2.75, 0.56);
+  twinsShadow.scale.set(0.52, 0.96, 1);
+  group.add(twinsShadow);
 
   const bundle = createSculptedSedanGeometryBundle(detail);
 
@@ -345,7 +347,9 @@ export function createFederalDEASUV(detail: DetailTier): {
 } {
   const group = new THREE.Group();
   group.name = 'FederalDEASUV';
-  group.add(createContactShadowDisc(2.95, 0.56));
+  const suvShadow = createContactShadowDisc(2.95, 0.56);
+  suvShadow.scale.set(0.54, 0.96, 1);
+  group.add(suvShadow);
 
   const bundle = createSculptedSUVGeometryBundle(detail);
 

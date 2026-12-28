@@ -1,7 +1,30 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { GRAPHICS_PRESETS } from '../game/core/GraphicsConfig';
 import type { GameSnapshot, GraphicsPreset, SaveDataV1 } from '../game/types';
 import { SvgIcon } from './IconSprite';
+
+type AdvancedVisualKey =
+  | 'bloomEnabled'
+  | 'vignetteEnabled'
+  | 'aoEnabled'
+  | 'ssrEnabled'
+  | 'volumetricsEnabled'
+  | 'colorGradingEnabled'
+  | 'filmGrainEnabled'
+  | 'dofEnabled'
+  | 'dynamicResEnabled';
+
+const ADVANCED_VISUAL_TOGGLES: { key: AdvancedVisualKey; label: string }[] = [
+  { key: 'aoEnabled', label: 'GTAO / SSGI' },
+  { key: 'ssrEnabled', label: 'Reflections (SSR)' },
+  { key: 'volumetricsEnabled', label: 'Volumetric Shafts' },
+  { key: 'bloomEnabled', label: 'Selective Bloom' },
+  { key: 'colorGradingEnabled', label: 'Filmic Color Grade' },
+  { key: 'vignetteEnabled', label: 'Subtle Vignette' },
+  { key: 'filmGrainEnabled', label: 'Film Grain' },
+  { key: 'dofEnabled', label: 'Modal DoF' },
+  { key: 'dynamicResEnabled', label: 'Dynamic Res' },
+];
 
 export function PauseModal({
   open,
@@ -64,6 +87,8 @@ export function SettingsModal({
   onClose: () => void;
   onUpdateSettings: (patch: Partial<SaveDataV1['settings']>) => void;
 }) {
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+
   if (!open) return null;
 
   return (
@@ -121,6 +146,40 @@ export function SettingsModal({
             <p className="text-[11px] text-[#9CA3AF] mt-1.5">
               {GRAPHICS_PRESETS[snap.settings.graphicsPreset].description}
             </p>
+
+            {/* Collapsible Advanced Visuals Drawer */}
+            <div className="mt-2.5 pt-2 border-t border-white/10">
+              <button
+                type="button"
+                onClick={() => setAdvancedOpen((prev) => !prev)}
+                className="w-full flex items-center justify-between text-[11px] font-display font-bold uppercase tracking-wider text-[#00E5FF] hover:text-white cursor-pointer"
+              >
+                <span>Advanced Visuals</span>
+                <span>{advancedOpen ? 'Hide ▲' : 'Show ▼'}</span>
+              </button>
+              {advancedOpen && (
+                <div className="mt-2 grid grid-cols-2 gap-1.5">
+                  {ADVANCED_VISUAL_TOGGLES.map(({ key, label }) => {
+                    const enabled = snap.settings[key];
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => onUpdateSettings({ [key]: !enabled })}
+                        className={`py-1.5 px-2 rounded border text-[11px] font-medium flex items-center justify-between cursor-pointer transition-colors ${
+                          enabled
+                            ? 'bg-[#0B5D34]/45 border-[#34D399]/50 text-white'
+                            : 'bg-white/5 border-white/12 text-[#9CA3AF]'
+                        }`}
+                      >
+                        <span className="truncate">{label}</span>
+                        <span className="font-display font-bold text-[10px] ml-1">{enabled ? 'ON' : 'OFF'}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </div>
 
           {/* Walter FPS Outfit Toggle */}

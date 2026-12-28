@@ -17,10 +17,11 @@ export interface WalterRig {
   setOutfit: (outfit: 'hazmat' | 'olive') => void;
   setHoveredStation: (ndcX: number, ndcY: number, active: boolean) => void;
   setWalkMotion: (speedNorm: number, bobPhase: number) => void;
+  setLookVelocity: (yawVel: number, pitchVel: number) => void;
   setReagentHint: (reagent: ReagentId) => void;
   triggerAction: (action: WalterActionKind) => void;
   triggerGloveSnap: () => void;
-  update: (dt: number, elapsed: number, isBoiling?: boolean) => void;
+  update: (dt: number, elapsed: number, isBoiling?: boolean, boilerTempC?: number) => void;
   dispose: () => void;
 }
 
@@ -302,6 +303,10 @@ export function createWalterRoastHands(): WalterRig {
   let hoverActive = false;
   let walkSpeedNorm = 0;
   let walkBobPhase = 0;
+  let lookLagX = 0;
+  let lookLagY = 0;
+  let lookLagVelX = 0;
+  let lookLagVelY = 0;
 
   return {
     group,
@@ -322,6 +327,10 @@ export function createWalterRoastHands(): WalterRig {
     setWalkMotion(speedNorm, bobPhase) {
       walkSpeedNorm = speedNorm;
       walkBobPhase = bobPhase;
+    },
+    setLookVelocity(yawVel, pitchVel) {
+      lookLagVelX += Math.max(-4, Math.min(4, yawVel)) * 0.16;
+      lookLagVelY += Math.max(-4, Math.min(4, pitchVel)) * 0.14;
     },
     setReagentHint(reagent) {
       if (reagent === 'chili_p') {
@@ -354,11 +363,18 @@ export function createWalterRoastHands(): WalterRig {
     triggerGloveSnap() {
       gloveSnapTimer = 0.36;
     },
-    update(dt, elapsed, isBoiling = false) {
+    update(dt, elapsed, isBoiling = false, boilerTempC = 72) {
+      // Tactile damped mouselook inertia lag & spring settle on Walter's gloved hands
+      const cDt = Math.min(dt, 0.04);
+      lookLagVelX += (-lookLagX * 42 - lookLagVelX * 8.5) * cDt;
+      lookLagVelY += (-lookLagY * 42 - lookLagVelY * 8.5) * cDt;
+      lookLagX = Math.max(-0.045, Math.min(0.045, lookLagX + lookLagVelX * cDt));
+      lookLagY = Math.max(-0.035, Math.min(0.035, lookLagY + lookLagVelY * cDt));
+
       const idleBreath = Math.sin(elapsed * 2.15) * 0.0055;
       const stride = walkSpeedNorm;
-      const swayX = Math.cos(walkBobPhase) * 0.018 * stride;
-      const bobY = Math.abs(Math.sin(walkBobPhase)) * 0.016 * stride;
+      const swayX = Math.cos(walkBobPhase) * 0.018 * stride + lookLagX;
+      const bobY = Math.abs(Math.sin(walkBobPhase)) * 0.016 * stride - lookLagY;
       const swingZ = Math.sin(walkBobPhase) * 0.026 * stride;
 
       // Subtle anticipation bias when hovering an interactive lab station
@@ -475,9 +491,19 @@ export function createWalterRoastHands(): WalterRig {
         rRx += 0.32;
         rRy -= 0.18;
         rCurl = 0.86;
-        // Left hand poised steadily over Bunsen valve
-        ly += 0.025;
-        lCurl = 0.58;
+        // Left hand poised steadily over Bunsen valve — raises into instinctive heat-shield flex above 98C!
+        if (boilerTempC > 98) {
+          const heatStress = Math.min(1, (boilerTempC - 98) / 4.5);
+          lx += 0.055 * heatStress;
+          ly += 0.075 * heatStress + Math.sin(elapsed * 14) * 0.004 * heatStress;
+          lz += 0.02 * heatStress;
+          lRx += 0.42 * heatStress;
+          lWristX = -0.35 * heatStress;
+          lCurl = 0.25;
+        } else {
+          ly += 0.025;
+          lCurl = 0.58;
+        }
       }
 
       const k = 1 - Math.exp(-18 * dt);

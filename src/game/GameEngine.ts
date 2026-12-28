@@ -6,6 +6,7 @@ import { RaycastController } from './core/RaycastController';
 import { SaveManager } from './core/SaveManager';
 import { applyDevFullUnlock } from './core/devSecretUnlock';
 import { setProceduralDetailPreset } from './core/ProceduralPBRFactory';
+import { syncGlobalSunDirection } from './core/TSLMaterialEnhancers';
 import { getIngredientById } from './data/ingredients';
 import { getRecipeById } from './data/recipes';
 import { getTerritoryById } from './data/territories';
@@ -20,6 +21,7 @@ import { Stage3SouthValley } from './scene/backdrops/Stage3SouthValley';
 import { Stage4ParkingLot } from './scene/backdrops/Stage4ParkingLot';
 import { RVInterior } from './scene/RVInterior';
 import { LabComputeParticles } from './scene/LabComputeParticles';
+import { VolumetricLightShafts } from './scene/VolumetricLightShafts';
 import { DesertCompanions } from './scene/DesertCompanions';
 import { SecretCats } from './scene/SecretCats';
 import { GrinderStation } from './stations/GrinderStation';
@@ -107,6 +109,7 @@ export class GameEngine {
   private worldComposer: WorldComposer;
   private rv: RVInterior;
   private particles: LabComputeParticles;
+  private volumetrics: VolumetricLightShafts;
   private grinder: GrinderStation;
   private bunsen: BunsenBoiler;
   private pipette: PipetteRack;
@@ -227,6 +230,10 @@ export class GameEngine {
   private readonly _windowAnchor = new THREE.Vector3(1.22, 1.56, -0.05);
   private readonly _projResult = { x: 0, y: 0, visible: false };
   private readonly _bubbleBuffer: ProjectedBubble[] = [];
+  private readonly _camEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+  private prevCamYaw = 0;
+  private prevCamPitch = 0;
+  private hasPrevCamEuler = false;
 
   private resizeObserver: ResizeObserver | null = null;
   private visibilityHandler: () => void;
@@ -250,8 +257,11 @@ export class GameEngine {
     this.rv = new RVInterior();
     this.scene.add(this.rv.group);
 
-    this.particles = new LabComputeParticles(GRAPHICS_PRESETS[this.save.settings.graphicsPreset].particleCount);
+    this.particles = new LabComputeParticles(GRAPHICS_PRESETS[this.save.settings.graphicsPreset].particleCount, 1400);
     this.scene.add(this.particles.group);
+
+    this.volumetrics = new VolumetricLightShafts();
+    this.scene.add(this.volumetrics.group);
 
     // Stations mounted inside RV
     this.grinder = new GrinderStation();
@@ -309,12 +319,14 @@ export class GameEngine {
     // Part 2 Cast & DEA Inspection System
     this.deaManager = new DEAInspectionManager();
     this.tioRig = createTioSalamancafeRig();
-    this.tioRig.group.position.set(9.45, 0.16, -0.35);
+    // Seated cleanly behind SalamanCafé's center arch on the raised patio deck (mall at x=17.4, patio x=12.4..17.0)
+    this.tioRig.group.position.set(13.65, 0.16, -0.35);
     this.tioRig.group.rotation.y = -Math.PI / 2;
     this.tioRig.group.visible = false;
 
     this.janeRig = createJaneMargolatteRig();
-    this.janeRig.group.position.set(2.55, 0, 1.15);
+    // Dedicated Lane 3 south of serving window, completely clear of Lane 1 Customer & Lane 4 Street Runners (X=3.85)
+    this.janeRig.group.position.set(2.55, 0, 1.35);
     this.janeRig.group.rotation.y = -Math.PI / 2;
 
     this.twinsRig = createSalamancafeTwinsRig();
@@ -540,7 +552,20 @@ export class GameEngine {
     this.freeRoam.attach(this.canvas, () => this.phase === 'playing' && !this.modalPauseLock && !this.dialogueModeA);
 
     document.body.classList.toggle('gfx-low', this.save.settings.graphicsPreset === 'LOW');
+    this.worldComposer.configureShadows(this.save.settings.graphicsPreset);
+    this.rv.setQualityPreset(this.save.settings.graphicsPreset);
+    this.bunsen.setPracticalLightEnabled(this.save.settings.graphicsPreset !== 'LOW');
+    this.volumetrics.setQualityPreset(this.save.settings.graphicsPreset);
+    this.volumetrics.setEnabled(this.save.settings.volumetricsEnabled);
+    this.particles.setActiveCount(GRAPHICS_PRESETS[this.save.settings.graphicsPreset].particleCount);
     this.rendererBundle.applyPreset(this.save.settings.graphicsPreset, this.worldComposer.getSunLight());
+    this.rendererBundle.setBloomEnabled(this.save.settings.bloomEnabled);
+    this.rendererBundle.setVignetteEnabled(this.save.settings.vignetteEnabled);
+    this.rendererBundle.setAoEnabled(this.save.settings.aoEnabled);
+    this.rendererBundle.setSsrEnabled(this.save.settings.ssrEnabled);
+    this.rendererBundle.setColorGradingEnabled(this.save.settings.colorGradingEnabled);
+    this.rendererBundle.setFilmGrainEnabled(this.save.settings.filmGrainEnabled);
+    this.rendererBundle.setDofEnabled(this.save.settings.dofEnabled);
     this.syncStageWorld(this.save.currentStage);
     this.syncVisualUnlocks();
     this.syncAudioSettings();
@@ -604,6 +629,18 @@ export class GameEngine {
       this.worldComposer.mountBackdrop(new Stage4ParkingLot());
       this.rivalTraffic.resetForStage(4, false);
     }
+
+    const activePalette = this.worldComposer.getActivePalette();
+    if (activePalette) {
+      this.rendererBundle?.buildStageEnvironment(
+        this.scene,
+        activePalette,
+        clampedStage,
+        this.worldComposer.getSunLight().position
+      );
+    }
+    this.rendererBundle?.setStageColorGrade(clampedStage);
+    this.volumetrics.setStage(clampedStage);
 
     this.deaManager.setHeatLevel(this.save.deaHeat, clampedStage);
     this.rendererBundle?.pruneShadowCasters(this.scene, preset);
@@ -816,6 +853,7 @@ export class GameEngine {
       this.save.inventory[this.cup.water] -= 1;
     }
     this.grinder.triggerGrindPulse();
+    this.particles.emitGrinderChaffBurst();
     this.audio.getSfx()?.playGrind();
     this.rv.updateCupVisual({
       hasBean: true,
@@ -844,6 +882,7 @@ export class GameEngine {
     this.save.inventory[milkChoice] -= 1;
     this.cup.milk = milkChoice;
     this.pipette.triggerMilkPulse();
+    this.particles.emitMilkSteamPuff();
     this.audio.getSfx()?.playMilkSteam();
     this.rv.updateCupVisual({
       hasBean: Boolean(this.cup.bean),
@@ -1025,6 +1064,7 @@ export class GameEngine {
       }
       this.walterRig.triggerAction('grind');
       this.grinder.triggerGrindPulse();
+      this.particles.emitGrinderChaffBurst();
       this.audio.getSfx()?.playGrind();
       this.advanceTutorialIfNeeded('grinder');
     } else if (station === 'bunsen') {
@@ -1061,6 +1101,7 @@ export class GameEngine {
         this.cup.milk = this.selectedMilk;
         this.walterRig.triggerAction('steam');
         this.pipette.triggerMilkPulse();
+        this.particles.emitMilkSteamPuff();
         this.audio.getSfx()?.playMilkSteam();
       }
     } else if (station === 'pipette') {
@@ -1089,9 +1130,13 @@ export class GameEngine {
       }
       this.walterRig.triggerAction('pipette');
       this.pipette.triggerDropPulse();
+      this.rv.triggerCupDroplet(this.selectedReagent);
       this.audio.getSfx()?.playPipetteDrop();
-      if (this.cup.reagent === 'blue_syrup' && this.cup.reagentDrops === 2) {
-        this.particles.emitBlueCremaBurst();
+      if (this.cup.reagent === 'blue_syrup') {
+        this.customerQueue.triggerCupGlance(0.95);
+        if (this.cup.reagentDrops === 2) {
+          this.particles.emitBlueCremaBurst();
+        }
       }
       this.advanceTutorialIfNeeded('pipette');
     } else if (station === 'edibles') {
@@ -1137,6 +1182,8 @@ export class GameEngine {
       this.audio.getSfx()?.playDumpSludge();
       this.showModeBCallout('Walter Roast', 'Overheated', 'walter', '#EF4444', 'Exceeded 100C — Brown Sludge! Hit Dump Cup and start clean.');
     } else {
+      this.bunsen.applySloshImpulse(0.45, 0.32);
+      this.customerQueue.triggerCupGlance(0.9);
       const bounds = BalanceEngine.getSweetSpotBounds(this.save.companions);
       if (this.cup.brewTempC >= bounds.min && this.cup.brewTempC <= bounds.max) {
         this.audio.getSfx()?.playPipetteDrop();
@@ -1306,6 +1353,8 @@ export class GameEngine {
       if (evaluation.tucoRage) {
         activeEntity.tucoRig.triggerFailReaction(({ shakeDuration, intensity }) => {
           this.trauma = Math.min(1, intensity);
+          this.rv.applyTraumaImpulse(intensity * 1.35);
+          this.bunsen.applySloshImpulse(1.5 * intensity, -1.2 * intensity);
           this.hitstopTimer = Math.min(0.06, shakeDuration * 0.16);
           this.audio.getSfx()?.playTucoSlam();
         });
@@ -1608,6 +1657,8 @@ export class GameEngine {
       this.twinsPhaseTimer = 1.6;
       this.twinsRig.setFormationState('axe_slam', 0);
       this.trauma = 0.96;
+      this.rv.applyTraumaImpulse(1.65);
+      this.bunsen.applySloshImpulse(1.8, -1.4);
       this.hitstopTimer = 0.065;
       this.audio.getSfx()?.playTamperAxeSlam();
       triggerHaptic([120, 40, 120], this.save.settings.hapticsEnabled);
@@ -1798,7 +1849,14 @@ export class GameEngine {
       document.body.classList.toggle('gfx-low', patch.graphicsPreset === 'LOW');
       setProceduralDetailPreset(patch.graphicsPreset);
       this.fpsMonitor.resetWatchdog();
+      this.fpsMonitor.resetDynamicResolution();
+      this.worldComposer.configureShadows(patch.graphicsPreset);
+      this.rv.setQualityPreset(patch.graphicsPreset);
+      this.bunsen.setPracticalLightEnabled(patch.graphicsPreset !== 'LOW');
+      this.volumetrics.setQualityPreset(patch.graphicsPreset);
+      this.particles.setActiveCount(GRAPHICS_PRESETS[patch.graphicsPreset].particleCount);
       this.rendererBundle?.applyPreset(patch.graphicsPreset, this.worldComposer.getSunLight());
+      this.rendererBundle?.setResolutionScale(1.0);
       const cfg = GRAPHICS_PRESETS[patch.graphicsPreset];
       this.worldComposer.setShadowMapSize(cfg.shadowMapSize);
       this.worldComposer.setClutterScale(cfg.clutterScale);
@@ -1809,6 +1867,28 @@ export class GameEngine {
     }
     if (typeof patch.vignetteEnabled === 'boolean') {
       this.rendererBundle?.setVignetteEnabled(patch.vignetteEnabled);
+    }
+    if (typeof patch.aoEnabled === 'boolean') {
+      this.rendererBundle?.setAoEnabled(patch.aoEnabled);
+    }
+    if (typeof patch.ssrEnabled === 'boolean') {
+      this.rendererBundle?.setSsrEnabled(patch.ssrEnabled);
+    }
+    if (typeof patch.colorGradingEnabled === 'boolean') {
+      this.rendererBundle?.setColorGradingEnabled(patch.colorGradingEnabled);
+    }
+    if (typeof patch.filmGrainEnabled === 'boolean') {
+      this.rendererBundle?.setFilmGrainEnabled(patch.filmGrainEnabled);
+    }
+    if (typeof patch.dofEnabled === 'boolean') {
+      this.rendererBundle?.setDofEnabled(patch.dofEnabled);
+    }
+    if (typeof patch.volumetricsEnabled === 'boolean') {
+      this.volumetrics.setEnabled(patch.volumetricsEnabled);
+    }
+    if (typeof patch.dynamicResEnabled === 'boolean' && !patch.dynamicResEnabled) {
+      this.fpsMonitor.resetDynamicResolution();
+      this.rendererBundle?.setResolutionScale(1.0);
     }
     SaveManager.save(this.save);
     this.emitSnapshot();
@@ -2221,6 +2301,14 @@ export class GameEngine {
 
     const simActive = this.phase === 'playing' && !this.modalPauseLock && !this.dialogueModeA;
 
+    // 2-second rolling Dynamic Resolution controller (0.72..1.00, 2.5s hysteresis)
+    const nextResScale = this.fpsMonitor.updateDynamicResolution(
+      rawDt,
+      this.save.settings.dynamicResEnabled && !this.rendererBundle?.isSoftwareGl,
+      simActive
+    );
+    this.rendererBundle?.setResolutionScale(nextResScale);
+
     // Hitstop brief freeze on heavy impact (rendering + shake still tick!)
     let simDt = dt;
     if (this.hitstopTimer > 0) {
@@ -2258,6 +2346,19 @@ export class GameEngine {
       const roam = this.freeRoam.update(dt, this.camera, simActive);
       this.walterRig.setWalkMotion(roam.walkSpeedNorm, roam.bobPhase);
       this.walterRig.group.visible = this.phase === 'playing' && !roam.cabPeekActive;
+
+      // Feed camera rotational velocity into Walter's 1st-person gloved hands for tactile sway inertia
+      this._camEuler.setFromQuaternion(this.camera.quaternion, 'YXZ');
+      if (this.hasPrevCamEuler && dt > 0.0001) {
+        let dYaw = this._camEuler.y - this.prevCamYaw;
+        if (dYaw > Math.PI) dYaw -= Math.PI * 2;
+        if (dYaw < -Math.PI) dYaw += Math.PI * 2;
+        const dPitch = this._camEuler.x - this.prevCamPitch;
+        this.walterRig.setLookVelocity(dYaw / dt, dPitch / dt);
+      }
+      this.prevCamYaw = this._camEuler.y;
+      this.prevCamPitch = this._camEuler.x;
+      this.hasPrevCamEuler = true;
     }
 
     // Trauma-squared decaying camera shake (Tuco Slam / Twins Axe Slam)
@@ -2376,7 +2477,12 @@ export class GameEngine {
       }
 
       // ASAC Hank Spot Check update
-      const hankEvent = this.deaManager.update(simDt, this.elapsed, this.isBlueSyrupExposed());
+      const hankEvent = this.deaManager.update(
+        simDt,
+        this.elapsed,
+        this.isBlueSyrupExposed(),
+        this.camera.position
+      );
       if (hankEvent) {
         this.audio.setThreatDucking(false);
         this.floorboardStash.setUrgentHighlight(false);
@@ -2390,6 +2496,8 @@ export class GameEngine {
             Math.round((curTurf - outcome.turfPenalty) * 10) / 10
           );
           this.trauma = 0.72;
+          this.rv.applyTraumaImpulse(1.1);
+          this.bunsen.applySloshImpulse(1.1, 0.85);
           this.audio.getSfx()?.playTucoSlam();
           this.emitWindowFloatingTag(`-$${outcome.cashPenalty}`, 'DEA CONTRABAND FINE', '#EF4444');
           this.showModeBCallout(
@@ -2508,6 +2616,7 @@ export class GameEngine {
         withdrawalFrozen: this.withdrawalFrozenRemaining > 0,
         stakeoutSpawnSlowdown: this.save.deaHeat >= 75,
         stepBackForTwins: twinsOccupyingWindow,
+        walterWorldPos: this.camera.position,
       });
 
       this.streetRunners.update(
@@ -2555,16 +2664,21 @@ export class GameEngine {
     );
 
     this.bunsen.setState(this.boilerActive, this.boilerTempC);
+    this.particles.setBoilerTemp(this.boilerTempC);
+    this.worldComposer.setShiftProgress(Math.max(0, Math.min(1, 1 - this.shiftTimeLeft / 180)));
+    const sunPos = this.worldComposer.getSunLight().position;
+    syncGlobalSunDirection(sunPos);
     this.worldComposer.update(dt, this.elapsed);
+    this.volumetrics.update(dt, this.elapsed, sunPos);
     this.rv.update(dt, this.elapsed);
-    this.particles.update(dt);
+    this.particles.update(dt, this.camera.quaternion);
     this.grinder.update(dt, this.elapsed);
     this.bunsen.update(dt, this.elapsed);
     this.pipette.update(dt, this.elapsed);
     this.edibles.update(dt, this.elapsed);
     this.floorboardStash.update(dt, this.elapsed);
     this.burnerPhone.update(dt, this.elapsed);
-    this.walterRig.update(dt, this.elapsed, this.boilerActive);
+    this.walterRig.update(dt, this.elapsed, this.boilerActive, this.boilerTempC);
     const activeRecipe = activeCustSnap ? getRecipeById(activeCustSnap.recipeId) : null;
     const milkKey: MilkId = this.selectedMilk !== 'none' ? this.selectedMilk : 'whole_milk';
     const jesseDt = this.jesseSlowedByJane ? dt * 0.5 : dt;
@@ -2582,6 +2696,10 @@ export class GameEngine {
       sweetSpotMin: sweetBounds.min,
       hasSelectedBeanStock: (this.save.inventory[this.selectedBean] ?? 0) > 0,
       hasSelectedMilkStock: (this.save.inventory[milkKey] ?? 0) > 0,
+      walterWorldPos: this.camera.position,
+      alertWindowActive:
+        this.deaManager.isActive() || this.twinsPhase !== 'hidden' || Boolean(activeCustSnap?.isBoss),
+      calloutTalking: this.dialogueModeB?.portraitId === 'jesse',
     });
     this.krazyRig.update(dt, this.elapsed);
     const avgPurity = this.shiftCupsServed > 0 ? this.shiftPuritySum / this.shiftCupsServed : 65;
@@ -2597,8 +2715,15 @@ export class GameEngine {
     if (this.tioRig.group.visible) this.tioRig.update(dt, this.elapsed);
     if (this.janeRig.group.visible) this.janeRig.update(dt, this.elapsed);
     if (this.twinsPhase !== 'hidden') this.twinsRig.update(dt, this.elapsed);
-    this.companions3D.update(dt, this.elapsed);
+    this.companions3D.update(dt, this.elapsed, {
+      hankAlertActive: this.deaManager.isActive(),
+      streak: this.streak,
+    });
     this.secretCats.update(dt, this.elapsed);
+
+    // Contextual Modal-Only Depth of Field (strictly 0.0 blur during active gameplay & Cab Peek!)
+    const wantsModalDof = this.phase !== 'playing' || this.modalPauseLock || Boolean(this.dialogueModeA);
+    this.rendererBundle?.setModalDofActive(wantsModalDof, dt);
 
     // 4. Render WebGPU / WebGL2 Frame
     this.rendererBundle?.renderFrame(this.scene, this.camera);
@@ -3017,6 +3142,8 @@ export class GameEngine {
       activeThreatBanner: this.computeActiveThreatBanner(),
       lowFpsWarning: this.fpsMonitor.isLowFpsWarning(),
       fps: this.fpsMonitor.getFps(),
+      drawCalls: this.rendererBundle?.getDrawCalls() ?? 0,
+      resolutionScale: this.rendererBundle?.getResolutionScale() ?? 1.0,
       rendererBackend: this.rendererBundle?.backendName ?? 'WebGL2',
     };
     this.callbacks.onSnapshot(snap);
@@ -3035,6 +3162,7 @@ export class GameEngine {
     this.worldComposer.dispose();
     this.rv.dispose();
     this.particles.dispose();
+    this.volumetrics.dispose();
     this.grinder.dispose();
     this.bunsen.dispose();
     this.pipette.dispose();

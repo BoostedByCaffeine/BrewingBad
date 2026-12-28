@@ -66,8 +66,8 @@ export class SecretCats {
     this.pixeliloSprite.visible = false;
     this.group.add(this.pixeliloSprite);
 
-    // 2. Clickable Glowing Desert Sprout (spawns outside RV window to unlock Pixelilo)
-    this.desertSproutGroup.position.set(2.55, 0.0, 0.55);
+    // 2. Clickable Glowing Desert Sprout (clear of customer Lane 1, Jane Lane 3 & Street Runner Lane 4)
+    this.desertSproutGroup.position.set(2.55, 0.0, 0.58);
     const stem = new THREE.Mesh(
       new THREE.BoxGeometry(0.05, 0.34, 0.05),
       new THREE.MeshStandardMaterial({ color: 0x22c55e, emissive: 0x16a34a, emissiveIntensity: 1.4 })
@@ -89,8 +89,8 @@ export class SecretCats {
     this.desertSproutGroup.visible = false;
     this.group.add(this.desertSproutGroup);
 
-    // 3. Lilo 3D (Klasik 3D low-poly cream/orange cat curled beside Dashboard Stereo)
-    this.lilo3DGroup.position.set(-0.26, 1.36, -2.86);
+    // 3. Lilo 3D seated flush on dashPad top (Y=1.41) & shifted cleanly left of Stereo left speaker (X=-0.17)
+    this.lilo3DGroup.position.set(-0.36, 1.41, -2.86);
     const creamMat = new THREE.MeshStandardMaterial({ color: 0xf0c994, roughness: 0.78 });
     const body = new THREE.Mesh(new THREE.SphereGeometry(0.095, 14, 10), creamMat);
     body.scale.set(1.25, 0.72, 1.0);

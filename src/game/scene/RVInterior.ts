@@ -6,7 +6,12 @@ import {
   createRivetedHullPBRMaterial,
   createWoodPBRMaterial,
 } from '../core/ProceduralPBRFactory';
+import { createLabGlassMaterial, createSubsurfacePhysicalMaterial } from '../core/TSLMaterialEnhancers';
+import { LiquidSloshSolver2D, SpringDamper1D } from '../core/MicroPhysics';
+import { createRVStorytellingDecals } from './DecalOverlayFactory';
 import { buildRVRearLabCabin } from './RVRearLabCabin';
+import { mergeStaticGeometries, placeGeo } from './backdrops/kit/GeometryMergeUtils';
+import type { GraphicsPreset } from '../types';
 
 export class RVInterior {
   public readonly group = new THREE.Group();
@@ -16,18 +21,39 @@ export class RVInterior {
   public readonly cupOnCounter = new THREE.Group();
   public readonly ceilingFanGroup = new THREE.Group();
   public readonly cabInteractGroup = new THREE.Group();
+  public readonly charmPivot = new THREE.Group();
+  public readonly valancePivot = new THREE.Group();
+  public readonly rearHazmatHookRef: { group: THREE.Group | null } = { group: null };
 
   private eqBars: THREE.Mesh[] = [];
+  private speakerCones: THREE.Mesh[] = [];
   private fanBlades = new THREE.Group();
   private fanSpinning = true;
   private fanSpinVel = 7.8;
   private interiorLight: THREE.PointLight;
+  private benchTaskLight: THREE.PointLight;
+  private blueCremaLight: THREE.PointLight;
+  private blueCremaActive = false;
+  private practicalLightsHigh = true;
   private blueJarGlow: THREE.MeshStandardMaterial;
   private cupLiquidMat: THREE.MeshStandardMaterial;
   private cupLiquidMesh: THREE.Mesh;
   private cupFoamMesh: THREE.Mesh;
+  private cupDropMat: THREE.MeshStandardMaterial;
+  private cupDropMesh: THREE.Mesh;
+  private cupRippleMat: THREE.MeshStandardMaterial;
+  private cupRippleMesh: THREE.Mesh;
+  private cupDropTime = -1;
+  private cupRippleTime = -1;
   private windowGlowRing: THREE.Mesh;
   private stereoBpm = 116;
+
+  // Zero-GC tactile micro-physics springs & 2D cup slosh
+  private readonly charmSpringX = new SpringDamper1D(26, 2.2, 0.55);
+  private readonly charmSpringZ = new SpringDamper1D(24, 2.0, 0.55);
+  private readonly valanceSpring = new SpringDamper1D(32, 3.4, 0.35);
+  private readonly hazmatSpring = new SpringDamper1D(16, 2.4, 0.28);
+  private readonly cupSlosh = new LiquidSloshSolver2D(44, 5.2, 0.2);
 
   constructor() {
     this.group.name = 'Bounder1986RV';
@@ -108,45 +134,85 @@ export class RVInterior {
 
     // Floorboard contraband hatch is mounted interactively via FloorboardStash.ts beneath the Pipette Rack.
 
-    // 4 Detailed Wheels (treaded tire + steel rim + chrome hubcap + 5 lug nuts + mudguard arch)
-    const tireGeo = new THREE.CylinderGeometry(0.43, 0.43, 0.28, 22);
-    tireGeo.rotateZ(Math.PI / 2);
-    const rimGeo = new THREE.CylinderGeometry(0.26, 0.26, 0.295, 18);
-    rimGeo.rotateZ(Math.PI / 2);
-    const hubGeo = new THREE.CylinderGeometry(0.14, 0.16, 0.315, 16);
-    hubGeo.rotateZ(Math.PI / 2);
-    const lugGeo = new THREE.CylinderGeometry(0.014, 0.014, 0.31, 6);
-    lugGeo.rotateZ(Math.PI / 2);
-    const wellArchGeo = new THREE.BoxGeometry(0.16, 0.12, 1.04);
-
+    // 4 Detailed Wheels batched by material via mergeStaticGeometries (~32 draw calls -> 3)
     const wheelCoords: [number, number][] = [
       [-1.24, -2.05],
       [1.24, -2.05],
       [-1.24, 1.85],
       [1.24, 1.85],
     ];
+    const tireGeos: THREE.BufferGeometry[] = [];
+    const rimArchGeos: THREE.BufferGeometry[] = [];
+    const hubLugGeos: THREE.BufferGeometry[] = [];
+
     for (const [wx, wz] of wheelCoords) {
       const side = Math.sign(wx);
-      const tire = new THREE.Mesh(tireGeo, rubberMat);
-      tire.position.set(wx, 0.43, wz);
-      tire.castShadow = true;
-      const rim = new THREE.Mesh(rimGeo, darkMetalMat);
-      rim.position.set(wx, 0.43, wz);
-      const hub = new THREE.Mesh(hubGeo, chromeMat);
-      hub.position.set(wx, 0.43, wz);
-      this.group.add(tire, rim, hub);
+      tireGeos.push(placeGeo(new THREE.CylinderGeometry(0.43, 0.43, 0.28, 22), wx, 0.43, wz, 0, 0, Math.PI / 2));
+      rimArchGeos.push(placeGeo(new THREE.CylinderGeometry(0.26, 0.26, 0.295, 18), wx, 0.43, wz, 0, 0, Math.PI / 2));
+      rimArchGeos.push(placeGeo(new THREE.BoxGeometry(0.16, 0.12, 1.04), wx + side * 0.06, 0.89, wz));
+      hubLugGeos.push(placeGeo(new THREE.CylinderGeometry(0.14, 0.16, 0.315, 16), wx, 0.43, wz, 0, 0, Math.PI / 2));
 
       for (let l = 0; l < 5; l++) {
         const ang = (l / 5) * Math.PI * 2;
-        const lug = new THREE.Mesh(lugGeo, chromeMat);
-        lug.position.set(wx, 0.43 + Math.sin(ang) * 0.19, wz + Math.cos(ang) * 0.19);
-        this.group.add(lug);
+        hubLugGeos.push(
+          placeGeo(
+            new THREE.CylinderGeometry(0.014, 0.014, 0.31, 6),
+            wx,
+            0.43 + Math.sin(ang) * 0.19,
+            wz + Math.cos(ang) * 0.19,
+            0,
+            0,
+            Math.PI / 2
+          )
+        );
       }
-
-      const arch = new THREE.Mesh(wellArchGeo, darkMetalMat);
-      arch.position.set(wx + side * 0.06, 0.89, wz);
-      this.group.add(arch);
     }
+    const mergedTires = new THREE.Mesh(mergeStaticGeometries(tireGeos), rubberMat);
+    mergedTires.castShadow = true;
+    const mergedRimsArches = new THREE.Mesh(mergeStaticGeometries(rimArchGeos), darkMetalMat);
+    const mergedHubsLugs = new THREE.Mesh(mergeStaticGeometries(hubLugGeos), chromeMat);
+    this.group.add(mergedTires, mergedRimsArches, mergedHubsLugs);
+
+    // Exterior RV Grounding Kit: 4 Yellow molded rubber wheel chocks merged into 1 draw call
+    const chockMat = new THREE.MeshStandardMaterial({ color: 0xeab308, roughness: 0.78, metalness: 0.05 });
+    const chockShape = new THREE.Shape();
+    chockShape.moveTo(-0.1, 0);
+    chockShape.lineTo(0.1, 0);
+    chockShape.lineTo(-0.06, 0.13);
+    chockShape.closePath();
+    const chockPositions: [number, number, number][] = [
+      [-1.24, -2.54, 0],
+      [1.24, -2.54, 0],
+      [-1.24, 2.34, Math.PI],
+      [1.24, 2.34, Math.PI],
+    ];
+    const chockGeos: THREE.BufferGeometry[] = [];
+    for (const [cx, cz, ry] of chockPositions) {
+      const g = new THREE.ExtrudeGeometry(chockShape, { depth: 0.22, bevelEnabled: false });
+      g.translate(0, 0, -0.11);
+      g.rotateY(Math.PI / 2 + ry);
+      g.translate(cx, 0.005, cz);
+      chockGeos.push(g);
+    }
+    const mergedChocks = new THREE.Mesh(mergeStaticGeometries(chockGeos), chockMat);
+    mergedChocks.castShadow = true;
+    mergedChocks.receiveShadow = true;
+    this.group.add(mergedChocks);
+
+    // Weathered ribbed anti-fatigue rubber mat outside serving window where customers stand
+    const matBase = new THREE.Mesh(
+      new THREE.BoxGeometry(0.86, 0.016, 1.44),
+      new THREE.MeshStandardMaterial({ color: 0x1e2124, roughness: 0.94, metalness: 0.04 })
+    );
+    matBase.position.set(1.92, 0.008, -0.22);
+    matBase.receiveShadow = true;
+    const matBorder = new THREE.Mesh(
+      new THREE.BoxGeometry(0.9, 0.011, 1.48),
+      new THREE.MeshStandardMaterial({ color: 0xc28a2b, roughness: 0.84, metalness: 0.06 })
+    );
+    matBorder.position.set(1.92, 0.0055, -0.22);
+    matBorder.receiveShadow = true;
+    this.group.add(matBorder, matBase);
 
     // 2. Left Solid Wall (riveted hull + tri-tone Bounder stripes + chrome rub-rail + interior walnut wood)
     const leftWall = new THREE.Mesh(new THREE.BoxGeometry(0.1, 2.24, 6.72), creamHullMat);
@@ -208,6 +274,25 @@ export class RVInterior {
     rightInnerUpperWin.position.set(1.19, 2.4, -0.14);
     this.group.add(rightInnerFront, rightInnerRear, rightInnerLowerWin, rightInnerUpperWin);
 
+    // Mitered Interior Walnut Window Casing Jambs, Rubber Weather Gasket & Rolled Aluminum Shutter Header
+    const jambGeo = new THREE.BoxGeometry(0.11, 1.06, 0.055);
+    const jambL = new THREE.Mesh(jambGeo, darkWoodMat);
+    jambL.position.set(1.22, 1.63, -0.985);
+    const jambR = new THREE.Mesh(jambGeo, darkWoodMat);
+    jambR.position.set(1.22, 1.63, 0.685);
+    const casingTop = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.055, 1.74), darkWoodMat);
+    casingTop.position.set(1.21, 2.155, -0.15);
+    const gasketL = new THREE.Mesh(new THREE.BoxGeometry(0.125, 0.99, 0.018), rubberMat);
+    gasketL.position.set(1.24, 1.63, -0.94);
+    const gasketR = gasketL.clone();
+    gasketR.position.z = 0.64;
+    const shutterBox = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.12, 1.64), counterTopMat);
+    shutterBox.position.set(1.14, 2.22, -0.15);
+    const shutterRoll = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.042, 1.6, 12), chromeMat);
+    shutterRoll.rotation.x = Math.PI / 2;
+    shutterRoll.position.set(1.14, 2.18, -0.15);
+    this.group.add(jambL, jambR, casingTop, gasketL, gasketR, shutterBox, shutterRoll);
+
     // Clandestine RV Rear Lab Cabin (shelves, bean sacks, carboy, mini-fridge, camper bunk, wheel-well boxes)
     const rearLabCabin = buildRVRearLabCabin({
       woodMat,
@@ -217,6 +302,7 @@ export class RVInterior {
       darkMetalMat,
       rubberMat,
     });
+    this.rearHazmatHookRef.group = (rearLabCabin.userData.hazmatHookGroup as THREE.Group | undefined) ?? null;
     this.group.add(rearLabCabin);
 
     // Bounder exterior stripes on right hull
@@ -265,12 +351,14 @@ export class RVInterior {
     awning.position.set(1.78, 2.28, -0.1);
     awning.rotation.z = -0.26;
     awning.castShadow = true;
+    this.valancePivot.position.set(2.28, 2.15, -0.1);
     const valance = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.18, 2.22), awningMat);
-    valance.position.set(2.28, 2.08, -0.1);
+    valance.position.set(0, -0.07, 0);
+    this.valancePivot.add(valance);
     const awningRoller = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 2.26, 12), chromeMat);
     awningRoller.rotation.x = Math.PI / 2;
     awningRoller.position.set(2.26, 2.15, -0.1);
-    this.group.add(awning, valance, awningRoller);
+    this.group.add(awning, this.valancePivot, awningRoller);
 
     for (const az of [-1.14, 0.94]) {
       const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 1.25, 8), chromeMat);
@@ -303,7 +391,7 @@ export class RVInterior {
       new THREE.MeshStandardMaterial({
         color: 0x00e5ff,
         emissive: 0x00e5ff,
-        emissiveIntensity: 1.5,
+        emissiveIntensity: 1.15,
         side: THREE.DoubleSide,
       })
     );
@@ -348,16 +436,15 @@ export class RVInterior {
       }
     }
 
-    // Rooftop A/C Shroud with Cooling Louver Slats
+    // Rooftop A/C Shroud with Cooling Louver Slats (batched into 1 draw call)
     const acUnit = new THREE.Mesh(new THREE.BoxGeometry(0.98, 0.34, 1.22), creamHullMat);
     acUnit.position.set(-0.18, 2.96, 0.68);
     acUnit.castShadow = true;
-    this.group.add(acUnit);
+    const acSlatGeos: THREE.BufferGeometry[] = [];
     for (let i = 0; i < 4; i++) {
-      const slat = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.032, 0.88), darkMetalMat);
-      slat.position.set(-0.18, 2.86 + i * 0.065, 0.68);
-      this.group.add(slat);
+      acSlatGeos.push(placeGeo(new THREE.BoxGeometry(1.0, 0.032, 0.88), -0.18, 2.86 + i * 0.065, 0.68));
     }
+    this.group.add(acUnit, new THREE.Mesh(mergeStaticGeometries(acSlatGeos), darkMetalMat));
 
     // Stainless Lab Exhaust Chimney with Heat Shield & Cone Rain Cap
     const ventPipe = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.105, 0.82, 16), counterTopMat);
@@ -444,11 +531,11 @@ export class RVInterior {
       revLens.position.set(side * 1.08, 0.69, 3.315);
       this.group.add(bezel, brakeLens, turnLens, revLens);
     }
+    const rearClearGeos: THREE.BufferGeometry[] = [];
     for (const cx of [-0.92, 0, 0.92]) {
-      const rearClearance = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.045, 0.05), brakeMat);
-      rearClearance.position.set(cx, 2.64, 3.32);
-      this.group.add(rearClearance);
+      rearClearGeos.push(placeGeo(new THREE.BoxGeometry(0.11, 0.045, 0.05), cx, 2.64, 3.32));
     }
+    this.group.add(new THREE.Mesh(mergeStaticGeometries(rearClearGeos), brakeMat));
 
     // New Mexico "BRW-BAD" rear license plate
     const nmCanvas = document.createElement('canvas');
@@ -488,17 +575,15 @@ export class RVInterior {
       rearPlate
     );
 
+    // Rear chrome roof ladder (2 rails + 6 rungs merged into 1 draw call)
+    const ladderGeos: THREE.BufferGeometry[] = [];
     for (const lx of [0.58, 0.96]) {
-      const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 2.22, 8), chromeMat);
-      rail.position.set(lx, 1.68, 3.42);
-      this.group.add(rail);
+      ladderGeos.push(placeGeo(new THREE.CylinderGeometry(0.018, 0.018, 2.22, 8), lx, 1.68, 3.42));
     }
     for (let r = 0; r < 6; r++) {
-      const rung = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.38, 8), chromeMat);
-      rung.rotation.z = Math.PI / 2;
-      rung.position.set(0.77, 0.78 + r * 0.36, 3.42);
-      this.group.add(rung);
+      ladderGeos.push(placeGeo(new THREE.CylinderGeometry(0.014, 0.014, 0.38, 8), 0.77, 0.78 + r * 0.36, 3.42, 0, 0, Math.PI / 2));
     }
+    this.group.add(new THREE.Mesh(mergeStaticGeometries(ladderGeos), chromeMat));
 
     // 5. Detailed Front Cab Nose, Panoramic Windshield, Chrome Mirrors, Grille, Wipers & Clearance Lamps
     const frontDashHull = new THREE.Mesh(new THREE.BoxGeometry(2.58, 0.94, 0.24), creamHullMat);
@@ -512,13 +597,14 @@ export class RVInterior {
     const pillarMid = new THREE.Mesh(new THREE.BoxGeometry(0.075, 1.24, 0.16), darkMetalMat);
     pillarMid.position.set(0, 1.83, -3.44);
 
-    // Subtle tinted panoramic windshield glass
-    const glassMat = new THREE.MeshPhysicalMaterial({
-      color: 0xcfe4ee,
-      roughness: 0.08,
-      metalness: 0.06,
-      transparent: true,
-      opacity: 0.22,
+    // Optical Fresnel panoramic windshield glass
+    const glassMat = createLabGlassMaterial({
+      tintHex: 0xcfe4ee,
+      edgeTintHex: 0x9bd2e0,
+      baseOpacity: 0.14,
+      fresnelOpacity: 0.56,
+      roughness: 0.07,
+      doubleSided: true,
     });
     const windshield = new THREE.Mesh(new THREE.PlaneGeometry(2.22, 1.18), glassMat);
     windshield.position.set(0, 1.83, -3.55);
@@ -533,27 +619,26 @@ export class RVInterior {
       this.group.add(wiper);
     }
 
-    // 5 Amber roof clearance lamps across front cab header
+    // 5 Amber roof clearance lamps across front cab header (merged into 1 draw call)
     const amberLampMat = new THREE.MeshStandardMaterial({
       color: 0xffb347,
       emissive: 0xff9500,
       emissiveIntensity: 1.9,
     });
+    const clearanceLampGeos: THREE.BufferGeometry[] = [];
     for (let i = -2; i <= 2; i++) {
-      const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.045, 0.06), amberLampMat);
-      lamp.position.set(i * 0.44, 2.66, -3.56);
-      this.group.add(lamp);
+      clearanceLampGeos.push(placeGeo(new THREE.BoxGeometry(0.11, 0.045, 0.06), i * 0.44, 2.66, -3.56));
     }
+    this.group.add(new THREE.Mesh(mergeStaticGeometries(clearanceLampGeos), amberLampMat));
 
-    // Front radiator grille with horizontal chrome bars + heavy chrome bumper + quad headlights
+    // Front radiator grille with horizontal chrome bars (merged into 1 draw call) + chrome bumper + quad headlights
     const grilleBox = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.34, 0.08), darkMetalMat);
     grilleBox.position.set(0, 0.86, -3.56);
-    this.group.add(grilleBox);
+    const grilleSlatGeos: THREE.BufferGeometry[] = [];
     for (let s = 0; s < 4; s++) {
-      const slat = new THREE.Mesh(new THREE.BoxGeometry(1.14, 0.022, 0.095), chromeMat);
-      slat.position.set(0, 0.74 + s * 0.075, -3.57);
-      this.group.add(slat);
+      grilleSlatGeos.push(placeGeo(new THREE.BoxGeometry(1.14, 0.022, 0.095), 0, 0.74 + s * 0.075, -3.57));
     }
+    this.group.add(grilleBox, new THREE.Mesh(mergeStaticGeometries(grilleSlatGeos), chromeMat));
 
     const frontBumper = new THREE.Mesh(new THREE.BoxGeometry(2.64, 0.18, 0.24), chromeMat);
     frontBumper.position.set(0, 0.46, -3.59);
@@ -593,6 +678,7 @@ export class RVInterior {
     const dashboard = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.36, 0.66), darkMetalMat);
     dashboard.position.set(0, 1.18, -3.02);
     const dashPad = new THREE.Mesh(new THREE.BoxGeometry(2.32, 0.06, 0.68), vinylSeatMat);
+    dashPad.name = 'RVDashPad';
     dashPad.position.set(0, 1.38, -3.02);
     this.group.add(dashboard, dashPad);
 
@@ -625,7 +711,7 @@ export class RVInterior {
       this.cabInteractGroup.add(dial);
     }
 
-    // Driver captain seat (kept at X=-0.78, Z=-2.42 so Jesse's aisle X=[-0.36..0.84] is completely clear!)
+    // Driver captain seat (kept at X=-0.82, Z=-2.38 so Jesse's aisle X=[-0.36..0.60] is completely clear!)
     const seatBase = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.12, 0.44), vinylSeatMat);
     seatBase.position.set(-0.82, 0.88, -2.38);
     const seatBack = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.58, 0.11), vinylSeatMat);
@@ -634,9 +720,72 @@ export class RVInterior {
     const seatHeadrest = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.16, 0.09), vinylSeatMat);
     seatHeadrest.position.set(-0.82, 1.58, -2.15);
     const seatPedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.11, 0.36, 10), darkMetalMat);
+    seatPedestal.name = 'RVDriverSeatPedestal';
     seatPedestal.position.set(-0.82, 0.66, -2.38);
     this.cabInteractGroup.add(seatBase, seatBack, seatHeadrest, seatPedestal);
+
+    // Steering-column gear shifter stalk + knob
+    const shiftStalk = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.009, 0.22, 8), chromeMat);
+    shiftStalk.position.set(-0.5, 1.4, -2.62);
+    shiftStalk.rotation.z = -1.15;
+    const shiftKnob = new THREE.Mesh(new THREE.SphereGeometry(0.022, 10, 8), rubberMat);
+    shiftKnob.position.set(-0.4, 1.44, -2.62);
+    this.cabInteractGroup.add(shiftStalk, shiftKnob);
     this.group.add(this.cabInteractGroup);
+
+    // Front Cockpit Completion: Matching Right Passenger Captain Seat (clear of Jesse's waypoints!),
+    // Cab Rubber Floor Mat, Fold-Down Sun Visors & Rearview Mirror with Swaying Coffee-Bean Charm
+    const paxSeat = new THREE.Group();
+    paxSeat.name = 'RVPassengerSeat';
+    paxSeat.position.set(0.84, 0, -2.44);
+    paxSeat.rotation.y = -0.08;
+    const paxBase = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.12, 0.42), vinylSeatMat);
+    paxBase.position.set(0, 0.88, 0);
+    const paxBack = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.58, 0.11), vinylSeatMat);
+    paxBack.position.set(0, 1.22, 0.18);
+    paxBack.rotation.x = -0.1;
+    const paxHeadrest = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.16, 0.09), vinylSeatMat);
+    paxHeadrest.position.set(0, 1.58, 0.21);
+    const paxPedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.11, 0.36, 10), darkMetalMat);
+    paxPedestal.position.set(0, 0.66, 0);
+    paxSeat.add(paxBase, paxBack, paxHeadrest, paxPedestal);
+    this.group.add(paxSeat);
+
+    const cabFloorMat = new THREE.Mesh(new THREE.BoxGeometry(2.06, 0.012, 1.02), rubberMat);
+    cabFloorMat.position.set(0, 0.516, -2.54);
+    cabFloorMat.receiveShadow = true;
+    this.group.add(cabFloorMat);
+
+    for (const vx of [-0.58, 0.58]) {
+      const visor = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.14, 0.024), vinylSeatMat);
+      visor.position.set(vx, 2.38, -3.3);
+      visor.rotation.x = 0.24;
+      this.group.add(visor);
+    }
+
+    // Rearview mirror + dangling coffee-bean air freshener charm
+    const mirrorStem = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.12, 8), darkMetalMat);
+    mirrorStem.position.set(0, 2.34, -3.38);
+    const mirrorHousing = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.068, 0.032), darkMetalMat);
+    mirrorHousing.position.set(0, 2.27, -3.36);
+    const mirrorGlass = new THREE.Mesh(new THREE.PlaneGeometry(0.24, 0.054), chromeMat);
+    mirrorGlass.position.set(0, 2.27, -3.342);
+    this.charmPivot.position.set(0, 2.24, -3.35);
+    const charmCord = new THREE.Mesh(new THREE.CylinderGeometry(0.0025, 0.0025, 0.12, 6), rubberMat);
+    charmCord.position.y = -0.06;
+    const beanCharm = new THREE.Mesh(
+      new THREE.SphereGeometry(0.032, 12, 10),
+      new THREE.MeshStandardMaterial({ color: 0x4b2a16, roughness: 0.62 })
+    );
+    beanCharm.scale.set(0.82, 1.18, 0.36);
+    beanCharm.position.y = -0.14;
+    const beanSeam = new THREE.Mesh(
+      new THREE.BoxGeometry(0.005, 0.058, 0.026),
+      new THREE.MeshStandardMaterial({ color: 0x1e1008, roughness: 0.8 })
+    );
+    beanSeam.position.y = -0.14;
+    this.charmPivot.add(charmCord, beanCharm, beanSeam);
+    this.group.add(mirrorStem, mirrorHousing, mirrorGlass, this.charmPivot);
 
     // 7. Interior L-Shaped Lab Workbench Counter (Walnut Doors + Chrome Handles + Brushed Steel Top)
     const frontCabinet = new THREE.Mesh(new THREE.BoxGeometry(2.26, 0.68, 0.68), woodMat);
@@ -649,20 +798,25 @@ export class RVInterior {
     backsplash.position.set(-0.02, 1.22, -1.69);
     this.group.add(frontCabinet, frontTop, backsplash);
 
-    // Cabinet door trim panels & chrome pulls facing player
+    // Cabinet door trim panels & chrome pulls facing player (batched into 2 draw calls)
+    const cabDoorGeos: THREE.BufferGeometry[] = [];
+    const cabHandleGeos: THREE.BufferGeometry[] = [];
     for (let i = 0; i < 4; i++) {
       const cx = -0.82 + i * 0.54;
-      const door = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.52, 0.025), darkWoodMat);
-      door.position.set(cx, 0.82, -0.975);
-      const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.12, 8), chromeMat);
-      handle.position.set(cx + 0.16, 0.92, -0.955);
-      this.group.add(door, handle);
+      cabDoorGeos.push(placeGeo(new THREE.BoxGeometry(0.46, 0.52, 0.025), cx, 0.82, -0.975));
+      cabHandleGeos.push(placeGeo(new THREE.CylinderGeometry(0.008, 0.008, 0.12, 8), cx + 0.16, 0.92, -0.955));
     }
+    this.group.add(
+      new THREE.Mesh(mergeStaticGeometries(cabDoorGeos), darkWoodMat),
+      new THREE.Mesh(mergeStaticGeometries(cabHandleGeos), chromeMat)
+    );
 
-    const rightCabinet = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.68, 1.55), woodMat);
-    rightCabinet.position.set(0.92, 0.82, -0.45);
-    const rightTop = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.055, 1.62), counterTopMat);
-    rightTop.position.set(0.92, 1.16, -0.45);
+    // Extended flush right counter joining cleanly to windowServeGroup (Z in [-1.26..+0.52])
+    const rightCabinet = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.68, 1.72), woodMat);
+    rightCabinet.position.set(0.92, 0.82, -0.37);
+    const rightTop = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.055, 1.78), counterTopMat);
+    rightTop.name = 'RVRightCounterTop';
+    rightTop.position.set(0.92, 1.16, -0.37);
     rightTop.receiveShadow = true;
     this.group.add(rightCabinet, rightTop);
 
@@ -671,7 +825,7 @@ export class RVInterior {
     const sleeveMat = new THREE.MeshStandardMaterial({ color: 0x0b5d34, roughness: 0.78 });
     for (let c = 0; c < 4; c++) {
       const stackedCup = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.036, 0.09, 14), cupStackMat);
-      stackedCup.position.set(0.96, 1.23 + c * 0.022, 0.18);
+      stackedCup.position.set(0.84, 1.23 + c * 0.022, 0.34);
       if (c >= 2) stackedCup.userData.lodTier = 'high';
       this.group.add(stackedCup);
     }
@@ -733,25 +887,69 @@ export class RVInterior {
     corkBoard.position.set(-1.155, 1.72, -1.15);
     this.group.add(corkBoard);
 
-    // Overhead left wooden storage cabinet (holds The Blue Jar + labeled bean canisters)
-    const overCab = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.42, 1.78), woodMat);
-    overCab.position.set(-1.0, 2.38, -1.0);
-    const overShelf = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.04, 1.78), darkWoodMat);
-    overShelf.position.set(-0.98, 2.04, -1.0);
+    // Overhead left wooden storage cabinet raised to Y=[2.33..2.63] + open cubby shelf at Y=1.982
+    // Leaves 0.33m clear cubby headroom so The Blue Jar and 3 bean canisters never clip solid wood!
+    const overCab = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.3, 1.78), woodMat);
+    overCab.name = 'RVOverCab';
+    overCab.position.set(-1.0, 2.48, -1.0);
+    const overShelf = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.036, 1.78), darkWoodMat);
+    overShelf.name = 'RVOverShelf';
+    overShelf.position.set(-0.98, 1.982, -1.0);
+    for (const sz of [-1.875, -0.125]) {
+      const cheek = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.33, 0.03), darkWoodMat);
+      cheek.position.set(-1.0, 2.165, sz);
+      this.group.add(cheek);
+    }
     this.group.add(overCab, overShelf);
 
-    // Labeled stainless bean canisters & chrome coffee scoop on shelf and bench
+    // Under-Cabinet Warm LED Task Light Bar + Magnetic Tool Strip + Clipboard + Backsplash Power Cord
+    const taskHousing = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.022, 1.22), darkMetalMat);
+    taskHousing.position.set(-0.9, 1.954, -1.16);
+    const taskTube = new THREE.Mesh(
+      new THREE.BoxGeometry(0.04, 0.012, 1.16),
+      new THREE.MeshStandardMaterial({ color: 0xfff3dc, emissive: 0xffe0ad, emissiveIntensity: 1.45 })
+    );
+    taskTube.position.set(-0.9, 1.946, -1.16);
+    this.benchTaskLight = new THREE.PointLight(0xffe7c2, 1.25, 3.2, 1.7);
+    this.benchTaskLight.position.set(-0.36, 1.92, -1.16);
+    this.group.add(taskHousing, taskTube, this.benchTaskLight);
+
+    // Left-wall stainless magnetic tool strip + hanging forceps/spatula & lab clipboard
+    const magBar = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.038, 0.44), darkMetalMat);
+    magBar.position.set(-1.16, 1.44, -1.26);
+    const spatula = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.16, 0.018), chromeMat);
+    spatula.position.set(-1.148, 1.43, -1.36);
+    const forceps = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.14, 0.012), chromeMat);
+    forceps.position.set(-1.148, 1.44, -1.24);
+    const clipBoard = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.28, 0.21), darkWoodMat);
+    clipBoard.position.set(-1.16, 1.66, -0.58);
+    const clipPaper = new THREE.Mesh(
+      new THREE.BoxGeometry(0.004, 0.23, 0.17),
+      new THREE.MeshStandardMaterial({ color: 0xf4efe4, roughness: 0.86 })
+    );
+    clipPaper.position.set(-1.152, 1.65, -0.58);
+    const cordCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-0.72, 1.21, -1.56),
+      new THREE.Vector3(-0.52, 1.205, -1.66),
+      new THREE.Vector3(0.04, 1.205, -1.66),
+      new THREE.Vector3(0.36, 1.21, -1.54),
+    ]);
+    const powerCord = new THREE.Mesh(new THREE.TubeGeometry(cordCurve, 18, 0.007, 6, false), rubberMat);
+    powerCord.userData.lodTier = 'medium';
+    this.group.add(magBar, spatula, forceps, clipBoard, clipPaper, powerCord);
+
+    // Labeled stainless bean canisters seated cleanly on overShelf top (Y = 2.00)
     const canisterColors = [0x8b4513, 0x0b5d34, 0x0e7490];
     for (let i = 0; i < 3; i++) {
       const can = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.056, 0.16, 16), counterTopMat);
-      can.position.set(-0.92, 2.14, -1.48 + i * 0.18);
+      can.position.set(-0.92, 2.08, -1.48 + i * 0.18);
       const band = new THREE.Mesh(
         new THREE.CylinderGeometry(0.058, 0.058, 0.048, 16),
         new THREE.MeshStandardMaterial({ color: canisterColors[i], roughness: 0.48 })
       );
       band.position.copy(can.position);
       const lid = new THREE.Mesh(new THREE.CylinderGeometry(0.059, 0.059, 0.022, 16), darkMetalMat);
-      lid.position.set(-0.92, 2.23, -1.48 + i * 0.18);
+      lid.position.set(-0.92, 2.171, -1.48 + i * 0.18);
       this.group.add(can, band, lid);
     }
     const scoopBowl = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.016, 0.022, 12), chromeMat);
@@ -788,16 +986,19 @@ export class RVInterior {
     this.ceilingFanGroup.add(fanHousing, fanRim, fanHub, this.fanBlades, fanHit);
     this.group.add(this.ceilingFanGroup);
 
-    // 8. The Blue Jar (7-click Developer Cheat Drawer Easter Egg on upper-left shelf)
-    this.blueJarGroup.position.set(-0.92, 2.18, -0.95);
+    // 8. The Blue Jar (7-click Developer Cheat Drawer Easter Egg seated flush at Y=2.00 inside cubby)
+    this.blueJarGroup.name = 'RVBlueJar';
+    this.blueJarGroup.position.set(-0.92, 2.11, -0.95);
     const jarGlass = new THREE.Mesh(
       new THREE.CylinderGeometry(0.085, 0.085, 0.22, 18),
-      new THREE.MeshPhysicalMaterial({
-        color: 0xdff8ff,
-        roughness: 0.12,
-        metalness: 0.05,
-        transparent: true,
-        opacity: 0.46,
+      createLabGlassMaterial({
+        tintHex: 0xdff8ff,
+        edgeTintHex: 0x8ef2ff,
+        baseOpacity: 0.22,
+        fresnelOpacity: 0.78,
+        roughness: 0.07,
+        transmissionOnUltra: true,
+        thickness: 0.05,
       })
     );
     const jarLid = new THREE.Mesh(
@@ -820,8 +1021,9 @@ export class RVInterior {
     this.blueJarGroup.add(jarGlass, jarLid, crystals, jarHit);
     this.group.add(this.blueJarGroup);
 
-    // 9. Upgraded Retro Dashboard Stereo (Front Cab, Z = -2.92)
-    this.stereoGroup.position.set(0.14, 1.48, -2.92);
+    // 9. Upgraded Retro Dashboard Stereo (Flush on dashPad top Y=1.41, Z=-2.92)
+    this.stereoGroup.name = 'RVDashboardStereo';
+    this.stereoGroup.position.set(0.14, 1.52, -2.92);
     const stereoBox = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.22, 0.26), darkMetalMat);
     const stereoFaceTrim = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.18, 0.02), chromeMat);
     stereoFaceTrim.position.set(0, 0, 0.126);
@@ -837,6 +1039,7 @@ export class RVInterior {
     speakerR.position.x = 0.2;
     const speakerRingR = speakerRingL.clone();
     speakerRingR.position.x = 0.2;
+    this.speakerCones.push(speakerL, speakerR);
     const stereoHandle = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.012, 6, 16, Math.PI), chromeMat);
     stereoHandle.position.set(0, 0.11, 0);
     this.stereoGroup.add(stereoBox, stereoFaceTrim, speakerL, speakerRingL, speakerR, speakerRingR, stereoHandle);
@@ -859,11 +1062,18 @@ export class RVInterior {
     this.stereoGroup.add(stereoHit);
     this.group.add(this.stereoGroup);
 
-    // 10. Active Ceramic/Lab Cup on Counter (with rim lip & periodic-green grip sleeve)
-    this.cupOnCounter.position.set(0.62, 1.19, -0.78);
+    // 10. Active Ceramic/Lab Cup on Counter (Centered cleanly on rightTop X=[0.61..1.23], clear of Pipette & Edibles)
+    this.cupOnCounter.name = 'RVCupOnCounter';
+    this.cupOnCounter.position.set(0.72, 1.188, -0.73);
     const cupBody = new THREE.Mesh(
       new THREE.CylinderGeometry(0.058, 0.044, 0.145, 20),
-      new THREE.MeshStandardMaterial({ color: 0xf4f1ea, roughness: 0.34, metalness: 0.04 })
+      createSubsurfacePhysicalMaterial({
+        color: 0xf4f1ea,
+        roughness: 0.34,
+        metalness: 0.04,
+        sssTintHex: 0xffe8c2,
+        sssStrength: 0.14,
+      })
     );
     cupBody.position.y = 0.072;
     const cupRim = new THREE.Mesh(
@@ -892,9 +1102,47 @@ export class RVInterior {
     this.cupFoamMesh.position.y = 0.139;
     this.cupFoamMesh.visible = false;
 
-    this.cupOnCounter.add(cupBody, cupRim, cupSleeve, this.cupLiquidMesh, this.cupFoamMesh);
+    // Physical falling reagent droplet + expanding surface ripple ring (hidden at rest)
+    this.cupDropMat = new THREE.MeshStandardMaterial({
+      color: 0x00e5ff,
+      emissive: 0x00e5ff,
+      emissiveIntensity: 2.0,
+      roughness: 0.12,
+    });
+    this.cupDropMesh = new THREE.Mesh(new THREE.SphereGeometry(0.0085, 10, 8), this.cupDropMat);
+    this.cupDropMesh.scale.set(0.85, 1.45, 0.85);
+    this.cupDropMesh.position.set(0, 0.28, 0);
+    this.cupDropMesh.visible = false;
+
+    this.cupRippleMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      emissive: 0x00e5ff,
+      emissiveIntensity: 1.5,
+      transparent: true,
+      opacity: 0.85,
+      roughness: 0.1,
+    });
+    this.cupRippleMesh = new THREE.Mesh(new THREE.TorusGeometry(0.014, 0.0022, 6, 18), this.cupRippleMat);
+    this.cupRippleMesh.rotation.x = Math.PI / 2;
+    this.cupRippleMesh.position.set(0, 0.143, 0);
+    this.cupRippleMesh.visible = false;
+
+    this.cupOnCounter.add(
+      cupBody,
+      cupRim,
+      cupSleeve,
+      this.cupLiquidMesh,
+      this.cupFoamMesh,
+      this.cupDropMesh,
+      this.cupRippleMesh
+    );
     this.cupOnCounter.visible = false;
     this.group.add(this.cupOnCounter);
+
+    // Live Blue Crema practical PointLight over serving cup when Blue Crysta-Syrup is active (HIGH/ULTRA)
+    this.blueCremaLight = new THREE.PointLight(0x00e5ff, 0, 1.5, 2.0);
+    this.blueCremaLight.position.set(0.72, 1.38, -0.73);
+    this.group.add(this.blueCremaLight);
 
     // 11. Warm RV Overhead Work Lamp (balanced so Jesse's face & lab glassware stay crisp)
     this.interiorLight = new THREE.PointLight(0xffe0b2, 2.55, 8.2, 1.45);
@@ -913,6 +1161,9 @@ export class RVInterior {
     );
     lampFixture.position.set(0, 2.635, -1.0);
     this.group.add(lampHousing, lampFixture);
+
+    // 12. Storytelling Counter & Linoleum Wear Decals (coffee rings, grounds, scorch, scuffs, hatch wear)
+    this.group.add(createRVStorytellingDecals());
   }
 
   setStereoBpm(bpm: number): void {
@@ -927,8 +1178,45 @@ export class RVInterior {
     return this.fanSpinning;
   }
 
+  setQualityPreset(preset: GraphicsPreset): void {
+    this.practicalLightsHigh = preset === 'HIGH' || preset === 'ULTRA';
+    if (!this.practicalLightsHigh) {
+      this.blueCremaLight.intensity = 0;
+    }
+    // Keep benchTaskLight guaranteed on across all presets for Stage 3/4 dial legibility
+    this.benchTaskLight.intensity = preset === 'LOW' ? 0.95 : 1.25;
+  }
+
   setWindowHighlight(active: boolean): void {
     this.windowGlowRing.visible = active;
+  }
+
+  /**
+   * Launches a physical falling reagent droplet into cupOnCounter followed by an expanding surface ripple.
+   */
+  triggerCupDroplet(reagent: 'chili_p' | 'blue_syrup' | 'ricin_amon'): void {
+    const hex = reagent === 'blue_syrup' ? 0x00e5ff : reagent === 'ricin_amon' ? 0xf59e0b : 0xef4444;
+    this.cupDropMat.color.setHex(hex);
+    this.cupDropMat.emissive.setHex(hex);
+    this.cupRippleMat.emissive.setHex(hex);
+    this.cupDropTime = 0;
+    this.cupRippleTime = -1;
+    this.cupDropMesh.visible = true;
+    this.cupDropMesh.position.set(0, 0.3, 0);
+    this.cupRippleMesh.visible = false;
+  }
+
+  /**
+   * Injects a tactile physics shock impulse into hanging RV props & cup liquid
+   * (e.g., Tuco counter slam, Twins axe slam, Lowrider hydraulic hop, Hank fine slam).
+   */
+  applyTraumaImpulse(strength: number): void {
+    const s = Math.max(0.1, Math.min(2.0, strength));
+    this.charmSpringZ.impulse((Math.random() > 0.5 ? 1 : -1) * 2.6 * s);
+    this.charmSpringX.impulse(1.8 * s);
+    this.valanceSpring.impulse(1.4 * s);
+    this.hazmatSpring.impulse(0.9 * s);
+    this.cupSlosh.impulse(1.45 * s, -1.15 * s);
   }
 
   updateCupVisual(state: {
@@ -941,6 +1229,7 @@ export class RVInterior {
     this.cupOnCounter.visible = state.hasBean;
     this.cupLiquidMesh.visible = state.brewed;
     this.cupFoamMesh.visible = state.brewed && state.hasMilk && state.reagent !== 'blue_syrup';
+    this.blueCremaActive = state.hasBean && state.brewed && !state.burnt && state.reagent === 'blue_syrup';
 
     if (state.burnt) {
       this.cupLiquidMat.color.setHex(0x1e1610);
@@ -967,15 +1256,81 @@ export class RVInterior {
 
   update(dt: number, elapsed: number): void {
     const beatHz = this.stereoBpm / 60;
+    const beatPulse = Math.abs(Math.sin(elapsed * beatHz * Math.PI));
     for (let i = 0; i < this.eqBars.length; i++) {
       const h = 0.35 + Math.abs(Math.sin(elapsed * beatHz * Math.PI + i * 0.85)) * 1.15;
       this.eqBars[i].scale.y = h;
     }
+    // Physical Z-axis speaker cone bass excursion pulsing to active station BPM
+    const coneExcursion = 0.128 + Math.pow(beatPulse, 2.2) * 0.0085;
+    for (let i = 0; i < this.speakerCones.length; i++) {
+      this.speakerCones[i].position.z = coneExcursion;
+    }
+
     const targetVel = this.fanSpinning ? 7.8 : 0;
     this.fanSpinVel += (targetVel - this.fanSpinVel) * (1 - Math.exp(-4.5 * dt));
     this.fanBlades.rotation.y += this.fanSpinVel * dt;
 
+    // 1. Rearview coffee-bean charm 2-axis spring pendulum (26Hz diesel idle hum + trauma sway)
+    const dieselVibe = Math.sin(elapsed * 26.0 * Math.PI * 2) * 0.008;
+    const charmTargetZ = Math.sin(elapsed * 1.15) * 0.032 + dieselVibe;
+    const charmTargetX = Math.cos(elapsed * 0.88) * 0.022;
+    this.charmPivot.rotation.z = this.charmSpringZ.step(dt, charmTargetZ);
+    this.charmPivot.rotation.x = this.charmSpringX.step(dt, charmTargetX);
+
+    // 2. Exterior striped awning valance wind-gust flutter
+    const gust = Math.sin(elapsed * 2.1) * 0.045 + Math.sin(elapsed * 5.3) * 0.025;
+    this.valancePivot.rotation.z = this.valanceSpring.step(dt, gust);
+
+    // 3. Rear cabin hanging yellow hazmat suit gentle sway boosted by spinning ceiling fan
+    if (this.rearHazmatHookRef.group) {
+      const fanBoost = 1 + (this.fanSpinVel / 7.8) * 2.4;
+      const suitTarget = Math.sin(elapsed * (1.3 + (this.fanSpinVel > 0.5 ? 0.9 : 0))) * 0.024 * fanBoost;
+      this.rearHazmatHookRef.group.rotation.z = this.hazmatSpring.step(dt, suitTarget);
+    }
+
+    // 4. Cup 2D liquid meniscus slosh + falling reagent droplet + expanding surface ripple
+    this.cupSlosh.step(dt, this.blueCremaActive ? 0.35 : 0.08, elapsed);
+    if (this.cupLiquidMesh.visible) {
+      this.cupLiquidMesh.rotation.x = this.cupSlosh.tiltZ;
+      this.cupLiquidMesh.rotation.z = -this.cupSlosh.tiltX;
+    }
+    if (this.cupFoamMesh.visible) {
+      this.cupFoamMesh.rotation.x = this.cupSlosh.tiltZ * 0.75;
+      this.cupFoamMesh.rotation.z = -this.cupSlosh.tiltX * 0.75;
+    }
+    if (this.cupDropTime >= 0) {
+      this.cupDropTime += dt;
+      const tDrop = Math.min(1, this.cupDropTime / 0.22);
+      // Gravity-accelerated fall from pipette height (0.30) to liquid meniscus (0.142)
+      this.cupDropMesh.position.y = 0.3 - 0.158 * tDrop * tDrop;
+      if (tDrop >= 1) {
+        this.cupDropTime = -1;
+        this.cupDropMesh.visible = false;
+        this.cupRippleTime = 0;
+        this.cupRippleMesh.visible = true;
+        this.cupRippleMesh.scale.set(0.35, 0.35, 1);
+        this.cupRippleMat.opacity = 0.9;
+        this.cupSlosh.impulse(0.65, 0.45);
+      }
+    }
+    if (this.cupRippleTime >= 0) {
+      this.cupRippleTime += dt;
+      const tRip = Math.min(1, this.cupRippleTime / 0.45);
+      const scale = 0.35 + tRip * 3.1;
+      this.cupRippleMesh.scale.set(scale, scale, 1);
+      this.cupRippleMat.opacity = (1 - tRip) * 0.85;
+      if (tRip >= 1) {
+        this.cupRippleTime = -1;
+        this.cupRippleMesh.visible = false;
+      }
+    }
+
     this.blueJarGlow.emissiveIntensity = 1.7 + Math.sin(elapsed * 2.6) * 0.5;
+    const targetBlue = this.practicalLightsHigh && this.blueCremaActive
+      ? 0.82 + Math.sin(elapsed * 4.2) * 0.1
+      : 0;
+    this.blueCremaLight.intensity += (targetBlue - this.blueCremaLight.intensity) * (1 - Math.exp(-8 * dt));
     if (this.windowGlowRing.visible) {
       const s = 1 + Math.sin(elapsed * 5.2) * 0.14;
       this.windowGlowRing.scale.set(s, s, 1);

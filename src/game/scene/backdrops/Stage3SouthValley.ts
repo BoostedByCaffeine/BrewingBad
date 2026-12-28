@@ -8,6 +8,8 @@ import {
   createWoodPBRMaterial,
 } from '../../core/ProceduralPBRFactory';
 import { BaseBackdrop, type HorizonPalette } from '../WorldComposer';
+import { createStageLotDecals } from '../DecalOverlayFactory';
+import { createWindSwayFloraMaterial } from '../../core/TSLMaterialEnhancers';
 import {
   createSeededRng,
   getEnvDetailTier,
@@ -73,47 +75,53 @@ export class Stage3SouthValley extends BaseBackdrop {
     ground.receiveShadow = true;
     this.group.add(ground);
 
-    // Painted weathered parking stripes + chamfered concrete wheel stops
+    // Painted weathered parking stripes + chamfered concrete wheel stops positioned cleanly in front of SalamanCafé patio (curb at x=12.29)
     const stripeMat = new THREE.MeshBasicMaterial({ color: 0xd6b55b });
     const concreteMat = createConcretePBRMaterial({ baseHex: '#9C968E', panels: false, repeatX: 1, repeatY: 1 });
-    const stripeGeo = new THREE.PlaneGeometry(3.4, 0.14);
+    const stripeGeo = new THREE.PlaneGeometry(4.4, 0.14);
     stripeGeo.rotateX(-Math.PI / 2);
 
-    const stallZs = [-11.5, -8.3, -5.1, 4.4, 7.6, 10.8];
-    const stripes = new THREE.InstancedMesh(stripeGeo, stripeMat, stallZs.length);
+    const dividerZs = [-11.5, -8.3, -5.1, -1.9, 4.4, 7.6, 10.8];
+    const stopZs = [-9.9, -6.7, -3.5, 6.0, 9.2];
+    const stripes = new THREE.InstancedMesh(stripeGeo, stripeMat, dividerZs.length);
     const wheelStopGeo = createConcreteWheelStopGeometry();
-    const stops = new THREE.InstancedMesh(wheelStopGeo, concreteMat, stallZs.length);
+    const stops = new THREE.InstancedMesh(wheelStopGeo, concreteMat, stopZs.length);
+    stops.name = 'Stage3WheelStops';
     stops.receiveShadow = true;
 
     const dummy = new THREE.Object3D();
-    stallZs.forEach((sz, idx) => {
-      dummy.position.set(8.6, 0.015, sz);
+    dividerZs.forEach((sz, idx) => {
+      dummy.position.set(9.8, 0.015, sz);
       dummy.rotation.set(0, 0, 0);
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
       stripes.setMatrixAt(idx, dummy.matrix);
-
-      dummy.position.set(9.6, 0.0, sz + 1.55);
+    });
+    stopZs.forEach((sz, idx) => {
+      dummy.position.set(11.45, 0.0, sz);
       dummy.rotation.set(0, Math.PI / 2, 0);
+      dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
       stops.setMatrixAt(idx, dummy.matrix);
     });
     stripes.instanceMatrix.needsUpdate = true;
     stops.instanceMatrix.needsUpdate = true;
     this.group.add(stripes, stops);
+    this.group.add(createStageLotDecals(3));
 
     // =========================================================================
     // LAYER 1: Architectural SalamanCafé Arched Adobe Strip Mall + Dusk Street Furniture
-    // (Patio deck sits cleanly at y=0.16 around x=8.4..11.2 for Tio at (9.45, 0.16, -0.35))
+    // (Set back at x=17.4 so patio deck sits cleanly at x=12.4..17.0, y=0.16 for Tio at (13.65, 0.16, -0.35),
+    //  leaving a true collision-free patron parking apron at x=7.4..12.0!)
     // =========================================================================
     this.buildSalamanCafeStripMall(detail);
 
-    // Gooseneck warm sodium streetlamps illuminating the dusk boulevard
+    // Gooseneck warm sodium streetlamps illuminating the dusk boulevard (clear of patio & stalls)
     const lampCoords: [number, number, number][] = [
-      [11.4, -12.6, Math.PI * 0.85],
-      [11.4, 10.8, -Math.PI * 0.85],
-      [25.0, -16.0, Math.PI],
-      [25.0, 16.0, Math.PI],
+      [12.0, -12.8, Math.PI * 0.85],
+      [12.0, 11.6, -Math.PI * 0.85],
+      [26.5, -16.5, Math.PI],
+      [26.5, 16.5, Math.PI],
     ];
     for (let i = 0; i < lampCoords.length; i++) {
       if (detail === 'low' && i >= 2) break;
@@ -124,13 +132,13 @@ export class Stage3SouthValley extends BaseBackdrop {
       this.group.add(lamp.group);
     }
 
-    // Utility poles with pole-mounted transformer + sagging catenary power lines across South Valley sky
+    // Utility poles with pole-mounted transformer + sagging catenary power lines behind strip mall (x=24.4)
     const wireMat = new THREE.MeshBasicMaterial({ color: 0x18151d });
     const poles: [number, number][] = [
-      [21.5, -26],
-      [21.5, -6],
-      [21.5, 14],
-      [21.5, 34],
+      [24.4, -26],
+      [24.4, -6],
+      [24.4, 14],
+      [24.4, 34],
     ];
     for (let i = 0; i < poles.length; i++) {
       const [px, pz] = poles[i];
@@ -162,7 +170,7 @@ export class Stage3SouthValley extends BaseBackdrop {
   private buildSalamanCafeStripMall(detail: 'low' | 'medium' | 'high'): void {
     const mall = new THREE.Group();
     mall.name = 'SalamanCafeAdobeStripMall';
-    mall.position.set(13.2, 0, -0.8);
+    mall.position.set(17.4, 0, -0.8);
 
     const adobeWallMat = createAdobeStuccoPBRMaterial({ baseHex: '#C68C64', repeatX: 5, repeatY: 2 });
     const trimAdobeMat = createAdobeStuccoPBRMaterial({ baseHex: '#A66342', repeatX: 3, repeatY: 1 });
@@ -174,6 +182,7 @@ export class Stage3SouthValley extends BaseBackdrop {
 
     // 1. Raised Terracotta Patio Porch Deck (top precisely at y=0.16 for Tio's wheelchair!)
     const patioDeck = new THREE.Mesh(new THREE.BoxGeometry(4.6, 0.16, 17.6), patioTileMat);
+    patioDeck.name = 'SalamanCafePatio';
     patioDeck.position.set(-2.7, 0.08, 0);
     patioDeck.receiveShadow = true;
     mall.add(patioDeck);
@@ -250,6 +259,7 @@ export class Stage3SouthValley extends BaseBackdrop {
     colonnadeGeo.rotateY(Math.PI / 2); // Align along Z axis facing -X toward RV
     colonnadeGeo.computeVertexNormals();
     const colonnade = new THREE.Mesh(colonnadeGeo, adobeWallMat);
+    colonnade.name = 'SalamanCafeColonnade';
     colonnade.position.set(-4.55, 0.16, 0);
     colonnade.castShadow = true;
     colonnade.receiveShadow = true;
@@ -425,12 +435,12 @@ export class Stage3SouthValley extends BaseBackdrop {
     });
 
     const carSpots: [number, number, number][] = [
-      [7.4, -9.9, Math.PI / 2],
-      [7.4, -6.7, Math.PI / 2 + 0.04],
-      [7.4, 6.0, -Math.PI / 2],
-      [7.4, 9.2, Math.PI / 2 - 0.05],
-      [18.2, -14.8, 0.25],
-      [19.4, 15.2, -0.32],
+      [9.65, -9.9, Math.PI / 2],
+      [9.65, -6.7, Math.PI / 2 + 0.03],
+      [9.65, 6.0, -Math.PI / 2],
+      [9.65, 9.2, Math.PI / 2 - 0.04],
+      [19.2, -15.6, 0.18],
+      [19.6, 15.6, -0.22],
       [-10.5, -13.2, 1.35],
       [-11.8, 12.6, -1.2],
     ];
@@ -445,6 +455,7 @@ export class Stage3SouthValley extends BaseBackdrop {
     ];
 
     const bodies = new THREE.InstancedMesh(bundle.bodyGeo, bodyMat, active.length);
+    bodies.name = 'Stage3DuskSedans';
     const glasses = new THREE.InstancedMesh(bundle.glassGeo, glassMat, active.length);
     const tires = new THREE.InstancedMesh(bundle.tireGeo, tireMat, active.length);
     const trims = new THREE.InstancedMesh(bundle.trimGeo, chromeMat, active.length);
@@ -507,15 +518,15 @@ export class Stage3SouthValley extends BaseBackdrop {
     });
 
     const sites: [number, number, number][] = [
-      [27, -28, -Math.PI / 2],
-      [29, 26, -Math.PI / 2 + 0.12],
+      [31.5, -28, -Math.PI / 2],
+      [32.5, 26, -Math.PI / 2 + 0.12],
       [8, -32, 0.25],
       [6, 30, Math.PI - 0.2],
       [-24, -28, 0.8],
       [-28, 12, 1.65],
       [-22, 32, 2.4],
-      [34, -14, -Math.PI / 2],
-      [35, 10, -Math.PI / 2],
+      [34.5, -14, -Math.PI / 2],
+      [35.5, 10, -Math.PI / 2],
     ];
     const active = sites.slice(0, Math.max(5, Math.round(sites.length * clutterScale)));
     const tones = [
@@ -545,18 +556,26 @@ export class Stage3SouthValley extends BaseBackdrop {
     wins.instanceMatrix.needsUpdate = true;
     this.group.add(houses, wins);
 
-    // Silhouetted Southwest courtyard palms against dusk sky
+    // Silhouetted Southwest courtyard palms against dusk sky (with TSL breeze sway on fronds)
     if (detail !== 'low') {
       const palmTrunkMat = new THREE.MeshStandardMaterial({ color: 0x453226, roughness: 0.94 });
-      const palmFrondMat = new THREE.MeshStandardMaterial({ color: 0x2c422c, roughness: 0.85 });
+      const palmFrondMat = createWindSwayFloraMaterial({
+        color: 0x2c422c,
+        roughness: 0.85,
+        swayAmp: 0.09,
+        swayFreq: 1.35,
+        heightScale: 8.2,
+      });
       const palmCoords: [number, number][] = [
-        [19.5, -14.5],
-        [18.8, 14.0],
-        [28.5, -20.0],
-        [29.5, 19.5],
+        [23.8, -12.4],
+        [23.6, 11.8],
+        [28.5, -20.5],
+        [28.8, 19.5],
       ];
-      for (const [px, pz] of palmCoords) {
+      for (let pi = 0; pi < palmCoords.length; pi++) {
+        const [px, pz] = palmCoords[pi];
         const palm = new THREE.Group();
+        palm.name = `Stage3Palm_${pi}`;
         palm.position.set(px, 0, pz);
         const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.28, 7.6, 8), palmTrunkMat);
         trunk.position.y = 3.8;

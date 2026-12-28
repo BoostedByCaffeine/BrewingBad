@@ -2,12 +2,23 @@ import React from 'react';
 import type { GameSnapshot } from '../game/types';
 import { SvgIcon } from './IconSprite';
 
+type VisualToggleKey =
+  | 'bloomEnabled'
+  | 'vignetteEnabled'
+  | 'aoEnabled'
+  | 'ssrEnabled'
+  | 'volumetricsEnabled'
+  | 'colorGradingEnabled'
+  | 'filmGrainEnabled'
+  | 'dofEnabled'
+  | 'dynamicResEnabled';
+
 interface DevCheatDrawerProps {
   open: boolean;
   snap: GameSnapshot;
   onClose: () => void;
   onDevAction: (action: string, payload?: string) => void;
-  onToggleSetting: (key: 'bloomEnabled' | 'vignetteEnabled', val: boolean) => void;
+  onToggleSetting: (key: VisualToggleKey, val: boolean) => void;
 }
 
 export function DevCheatDrawer({
@@ -40,7 +51,7 @@ export function DevCheatDrawer({
               <span>The Blue Jar · Dev Lab</span>
             </div>
             <div className="text-[11px] text-[#9CA3AF] mt-0.5 tabular-nums">
-              {snap.rendererBackend} · {snap.fps} FPS · {snap.settings.graphicsPreset}
+              {snap.rendererBackend} · {snap.fps} FPS · {snap.drawCalls} Draws · {Math.round(snap.resolutionScale * 100)}% Res
             </div>
           </div>
           <button
@@ -129,6 +140,55 @@ export function DevCheatDrawer({
                 className="py-1.5 px-2 rounded bg-white/8 hover:bg-white/14 text-white cursor-pointer"
               >
                 Vignette: {snap.settings.vignetteEnabled ? 'ON' : 'OFF'}
+              </button>
+              <button
+                type="button"
+                onClick={() => onToggleSetting('aoEnabled', !snap.settings.aoEnabled)}
+                className="py-1.5 px-2 rounded bg-white/8 hover:bg-white/14 text-white cursor-pointer"
+              >
+                GTAO/SSGI: {snap.settings.aoEnabled ? 'ON' : 'OFF'}
+              </button>
+              <button
+                type="button"
+                onClick={() => onToggleSetting('ssrEnabled', !snap.settings.ssrEnabled)}
+                className="py-1.5 px-2 rounded bg-white/8 hover:bg-white/14 text-white cursor-pointer"
+              >
+                SSR: {snap.settings.ssrEnabled ? 'ON' : 'OFF'}
+              </button>
+              <button
+                type="button"
+                onClick={() => onToggleSetting('volumetricsEnabled', !snap.settings.volumetricsEnabled)}
+                className="py-1.5 px-2 rounded bg-white/8 hover:bg-white/14 text-white cursor-pointer"
+              >
+                Shafts: {snap.settings.volumetricsEnabled ? 'ON' : 'OFF'}
+              </button>
+              <button
+                type="button"
+                onClick={() => onToggleSetting('colorGradingEnabled', !snap.settings.colorGradingEnabled)}
+                className="py-1.5 px-2 rounded bg-white/8 hover:bg-white/14 text-white cursor-pointer"
+              >
+                Grade: {snap.settings.colorGradingEnabled ? 'ON' : 'OFF'}
+              </button>
+              <button
+                type="button"
+                onClick={() => onToggleSetting('filmGrainEnabled', !snap.settings.filmGrainEnabled)}
+                className="py-1.5 px-2 rounded bg-white/8 hover:bg-white/14 text-white cursor-pointer"
+              >
+                Grain: {snap.settings.filmGrainEnabled ? 'ON' : 'OFF'}
+              </button>
+              <button
+                type="button"
+                onClick={() => onToggleSetting('dofEnabled', !snap.settings.dofEnabled)}
+                className="py-1.5 px-2 rounded bg-white/8 hover:bg-white/14 text-white cursor-pointer"
+              >
+                Modal DoF: {snap.settings.dofEnabled ? 'ON' : 'OFF'}
+              </button>
+              <button
+                type="button"
+                onClick={() => onToggleSetting('dynamicResEnabled', !snap.settings.dynamicResEnabled)}
+                className="py-1.5 px-2 rounded bg-white/8 hover:bg-white/14 text-white cursor-pointer col-span-2"
+              >
+                Dynamic Res Scaling: {snap.settings.dynamicResEnabled ? 'ON' : 'OFF'} ({Math.round(snap.resolutionScale * 100)}%)
               </button>
               <button type="button" onClick={() => onDevAction('trigger_victory')} className="py-2 px-2.5 rounded bg-[#F59E0B]/25 border border-[#F59E0B]/50 text-[#FDE68A] font-semibold cursor-pointer">Part 1 Victory</button>
               <button type="button" onClick={() => onDevAction('preview_part2_victory')} className="py-2 px-2.5 rounded bg-[#00E5FF]/20 border border-[#00E5FF]/50 text-[#00E5FF] font-semibold cursor-pointer">Part 2 Victory</button>

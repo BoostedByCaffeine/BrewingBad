@@ -9,6 +9,7 @@ import {
   createWeatheredAutoPaintPBRMaterial,
 } from '../../core/ProceduralPBRFactory';
 import { BaseBackdrop, type HorizonPalette } from '../WorldComposer';
+import { createStageLotDecals } from '../DecalOverlayFactory';
 import {
   createSeededRng,
   getEnvDetailTier,
@@ -95,6 +96,7 @@ export class Stage2Junkyard extends BaseBackdrop {
       stain.position.set(ox, 0.015, oz);
       this.group.add(stain);
     }
+    this.group.add(createStageLotDecals(2));
 
     // =========================================================================
     // LAYER 1: Hero Hydraulic Electromagnet Crane + Office Trailer + Perimeter Fence
@@ -104,13 +106,15 @@ export class Stage2Junkyard extends BaseBackdrop {
     this.buildSalvageOfficeTrailer(detail);
     this.buildChainLinkCompoundFence(detail);
 
-    // Industrial Halogen Floodlight Towers illuminating the yard
+    // Industrial Halogen Floodlight Towers illuminating the yard (clear of Jersey barriers & trailer steps)
     const floodPositions: [number, number, number][] = [
       [14.2, 5.2, -2.35],
-      [13.4, -10.8, -0.75],
+      [14.8, -12.0, -0.75],
     ];
-    for (const [fx, fz, rotY] of floodPositions) {
+    for (let i = 0; i < floodPositions.length; i++) {
+      const [fx, fz, rotY] = floodPositions[i];
       const tower = createStreetLampGroup('yard_flood_tower', detail);
+      tower.group.name = `Stage2FloodTower_${i}`;
       tower.group.position.set(fx, 0, fz);
       tower.group.rotation.y = rotY;
       this.group.add(tower.group);
@@ -141,10 +145,11 @@ export class Stage2Junkyard extends BaseBackdrop {
       [9.8, 5.4, 0.12],
       [9.4, 8.3, 0.2],
       [10.2, -8.8, -0.25],
-      [13.2, -10.4, -1.35],
+      [12.6, -10.2, -1.35],
       [16.4, -10.8, -1.52],
     ];
     const barriers = new THREE.InstancedMesh(barrierGeo, concreteMat, barrierPlacements.length);
+    barriers.name = 'Stage2Barriers';
     barriers.castShadow = true;
     barriers.receiveShadow = true;
     const dummy = new THREE.Object3D();
@@ -171,17 +176,17 @@ export class Stage2Junkyard extends BaseBackdrop {
     });
 
     const carStacks: [number, number, number, number][] = [
-      [17.5, -1.2, 2.8, 3],
-      [18.8, -6.5, 0.4, 3],
-      [16.2, -13.5, 1.1, 2],
-      [19.5, 3.8, -0.5, 3],
-      [22.5, -10.5, 2.1, 2],
+      [18.8, -0.4, 2.8, 3],
+      [21.4, -7.0, 0.4, 3],
+      [16.2, -14.2, 1.1, 2],
+      [22.6, 2.8, -0.35, 3],
+      [23.2, -11.4, 2.1, 2],
       [25.5, -3.5, 0.85, 3],
-      [26.2, 6.4, -0.35, 2],
+      [25.2, 6.8, -0.25, 2],
       [11.5, 12.6, 1.45, 2],
       [6.4, -13.8, 0.72, 2],
       [24.0, -16.8, 1.9, 2],
-      [29.5, 1.2, 0.25, 3],
+      [25.2, 1.6, 0.2, 3],
       [-14.5, -14.0, 0.8, 2],
       [-16.2, 12.4, 2.2, 2],
     ];
@@ -198,6 +203,8 @@ export class Stage2Junkyard extends BaseBackdrop {
     for (const s of activeStacks) totalWrecks += s[3];
     const wrecksA = new THREE.InstancedMesh(wreckGeoA, wreckMat, Math.ceil(totalWrecks / 2));
     const wrecksB = new THREE.InstancedMesh(wreckGeoB, wreckMat, Math.floor(totalWrecks / 2));
+    wrecksA.name = 'Stage2WrecksA';
+    wrecksB.name = 'Stage2WrecksB';
     wrecksA.castShadow = detail !== 'low';
     wrecksA.receiveShadow = true;
     wrecksB.receiveShadow = true;
@@ -243,14 +250,15 @@ export class Stage2Junkyard extends BaseBackdrop {
     const tireGeo = createRubberTireGeometry(detail);
     const tirePiles: [number, number][] = [
       [11.4, 2.4],
-      [12.2, -6.2],
+      [10.0, -4.6],
       [8.2, 10.6],
-      [18.2, 8.8],
-      [15.4, -10.2],
+      [19.4, 9.8],
+      [19.4, -10.8],
       [21.5, -2.5],
     ];
     const tiresPerPile = detail === 'low' ? 5 : 9;
     const tireInst = new THREE.InstancedMesh(tireGeo, tireMat, tirePiles.length * tiresPerPile);
+    tireInst.name = 'Stage2Tires';
     tireInst.castShadow = detail === 'high';
     let ti = 0;
     for (const [px, pz] of tirePiles) {
@@ -295,13 +303,14 @@ export class Stage2Junkyard extends BaseBackdrop {
       [10.8, 3.8, 0x2c5c8f],
       [11.5, 4.1, 0x8f3320],
       [10.4, 4.4, 0x3b693c],
-      [12.4, -7.8, 0x9c7b2c],
-      [13.1, -8.1, 0x2c5c8f],
-      [14.2, 6.2, 0x8f3320],
-      [14.8, 6.8, 0x5c5750],
-      [16.2, 3.4, 0x3b693c],
+      [10.2, -7.2, 0x9c7b2c],
+      [10.9, -7.6, 0x2c5c8f],
+      [12.2, 7.0, 0x8f3320],
+      [12.8, 7.6, 0x5c5750],
+      [16.2, 3.2, 0x3b693c],
     ];
     const drums = new THREE.InstancedMesh(drumGeo, drumMat, drumCoords.length);
+    drums.name = 'Stage2Drums';
     drums.castShadow = detail !== 'low';
     drumCoords.forEach(([dx, dz, col], i) => {
       dummy.position.set(dx, 0, dz);
@@ -606,6 +615,7 @@ export class Stage2Junkyard extends BaseBackdrop {
 
   private buildSalvageOfficeTrailer(detail: 'low' | 'medium' | 'high'): void {
     const office = new THREE.Group();
+    office.name = 'JoesSalvageOffice';
     office.position.set(16.4, 0, 8.2);
     office.rotation.y = -2.15;
 
@@ -695,6 +705,7 @@ export class Stage2Junkyard extends BaseBackdrop {
 
     // Adjacent commercial scrap dumpster
     const dumpster = createDumpsterGroup(0x523b28);
+    dumpster.name = 'JoesSalvageDumpster';
     dumpster.position.set(-4.4, 0, 0.2);
     dumpster.rotation.y = 0.2;
     office.add(dumpster);

@@ -1,3 +1,4 @@
+import * as THREE from 'three/webgpu';
 import type { JesseAnimAction, JesseDrinkmanRig } from '../assets/characters/jesseDrinkman';
 import type { ActiveCustomerSnapshot, CupDraft } from '../types';
 import {
@@ -42,6 +43,9 @@ export interface JesseTickContext {
   sweetSpotMin: number;
   hasSelectedBeanStock: boolean;
   hasSelectedMilkStock: boolean;
+  walterWorldPos?: THREE.Vector3;
+  alertWindowActive?: boolean;
+  calloutTalking?: boolean;
 }
 
 function shortestAngleDelta(from: number, to: number): number {
@@ -68,6 +72,12 @@ export class JessePartnerController {
   private roamIndex = 0;
   private lastCustomerId: string | null = null;
   private statusLabel = 'Grooving';
+
+  // Reusable zero-GC world-space station/alert focus targets
+  private readonly grinderFocus = new THREE.Vector3(-0.68, 1.48, -1.32);
+  private readonly bunsenFocus = new THREE.Vector3(-0.2, 1.46, -1.32);
+  private readonly steamerFocus = new THREE.Vector3(0.42, 1.46, -1.32);
+  private readonly windowFocus = new THREE.Vector3(1.88, 1.56, -0.22);
 
   constructor(rig: JesseDrinkmanRig, callbacks: JessePartnerCallbacks) {
     this.rig = rig;
@@ -111,6 +121,7 @@ export class JessePartnerController {
 
     if (!simActive) {
       this.rig.setActionMode(ctx.tutorialActive ? 'tutorial_point' : 'groove');
+      this.rig.setLookTargetWorld(ctx.walterWorldPos ?? null);
       this.rig.update(dt, elapsed);
       return;
     }
@@ -189,6 +200,7 @@ export class JessePartnerController {
       this.yaw += shortestAngleDelta(this.yaw, walkYaw) * (1 - Math.exp(-11 * dt));
       this.rig.setActionMode('walk');
       this.rig.setLookTargetYaw(0);
+      this.rig.setLookTargetWorld(null);
       this.activeWorkKind = 'none';
       this.workTimer = 0;
       this.statusLabel = this.labelForMoving(decision.intent, decision.targetStation);
@@ -199,6 +211,7 @@ export class JessePartnerController {
 
       if (decision.intent === 'assist_grind') {
         this.rig.setActionMode('work_grinder');
+        this.rig.setLookTargetWorld(this.grinderFocus);
         this.statusLabel = 'Dosing Beans';
         if (this.activeWorkKind !== 'grind') {
           this.activeWorkKind = 'grind';
@@ -213,6 +226,7 @@ export class JessePartnerController {
         }
       } else if (decision.intent === 'assist_milk') {
         this.rig.setActionMode('work_milk');
+        this.rig.setLookTargetWorld(this.steamerFocus);
         this.statusLabel = 'Steaming Milk';
         if (this.activeWorkKind !== 'milk') {
           this.activeWorkKind = 'milk';
@@ -237,6 +251,15 @@ export class JessePartnerController {
                 ? 'tutorial_point'
                 : 'groove';
         this.rig.setActionMode(anim);
+        if (ctx.alertWindowActive || decision.intent === 'tuco_alert') {
+          this.rig.setLookTargetWorld(this.windowFocus);
+        } else if (decision.intent === 'watch_boil') {
+          this.rig.setLookTargetWorld(this.bunsenFocus);
+        } else if (ctx.tutorialActive || ctx.calloutTalking || ctx.walterWorldPos) {
+          this.rig.setLookTargetWorld(ctx.walterWorldPos ?? null);
+        } else {
+          this.rig.setLookTargetWorld(null);
+        }
         this.statusLabel = this.labelForIdle(decision.intent);
       }
     }

@@ -13,7 +13,8 @@ import { clampRVPlayerPosition, computeYawPitchToTarget, RV_WALK_LIMITS } from '
 import { getHudExclusionRects, resolveBubbleOverlaps } from '../../ui/bubbleLayout';
 import { classifyBoilerZone, computeBoilerHeatRate, computeNextBrewStep } from './brewAdvisor';
 import { applyDevFullUnlock, isSecretUnlockCodeMatch, sha256Hex } from '../core/devSecretUnlock';
-import type { ActiveCustomerSnapshot, CupDraft, ProjectedBubble } from '../types';
+import { FPSMonitor } from '../core/GraphicsConfig';
+import type { ActiveCustomerSnapshot, CupDraft, ProjectedBubble, SaveDataV1 } from '../types';
 
 test('BalanceEngine payout multiplier checkpoints match specification', () => {
   assert.equal(BalanceEngine.calculatePayoutMultiplier(50.0), 1.54);
@@ -772,6 +773,60 @@ test('Secret developer cheat verifier matches exact salted SHA-256 code and unlo
   assert.ok(unlocked.unlockedItems.includes('madrigal_origin'));
   assert.equal(unlocked.inventory.blue_syrup, 30);
   assert.equal(unlocked.inventory.ricin_amon, 20);
+});
+
+test('Phase 5: FPSMonitor dynamic resolution steps cleanly with hysteresis and SaveManager migrates visual toggles', () => {
+  const monitor = new FPSMonitor();
+  // Simulate 2.1s at 33 FPS (< 44 FPS threshold) -> steps down 1.00 -> 0.95
+  let scale = 1.0;
+  for (let i = 0; i < 70; i++) {
+    scale = monitor.updateDynamicResolution(0.03, true, true);
+  }
+  assert.equal(scale, 0.95);
+
+  // Immediately simulate another 2.0s at 33 FPS inside 2.5s cooldown -> must hold at 0.95
+  for (let i = 0; i < 67; i++) {
+    scale = monitor.updateDynamicResolution(0.03, true, true);
+  }
+  assert.equal(scale, 0.95);
+
+  // Simulate 3.0s at 62 FPS (> 57 FPS after cooldown expires) -> steps back up to 1.00
+  for (let i = 0; i < 190; i++) {
+    scale = monitor.updateDynamicResolution(0.016, true, true);
+  }
+  assert.equal(scale, 1.0);
+
+  // Disabling dynamic res snaps straight to 1.0
+  assert.equal(monitor.updateDynamicResolution(0.03, false, true), 1.0);
+
+  // Legacy save without Phase 5 visual keys migrates cleanly with all toggles defaulted to true
+  const defaults = createDefaultSave();
+  const migrated = SaveManager.migrate(
+    {
+      saveVersion: 1,
+      settings: {
+        graphicsPreset: 'HIGH',
+        masterVolume: 0.5,
+        bgmVolume: 0.4,
+        sfxVolume: 0.7,
+        muted: false,
+        bloomEnabled: true,
+        vignetteEnabled: false,
+        walterOutfit: 'olive',
+        jesseAutoPrep: true,
+        hapticsEnabled: true,
+      } as unknown as SaveDataV1['settings'],
+    },
+    defaults
+  );
+  assert.equal(migrated.settings.vignetteEnabled, false);
+  assert.equal(migrated.settings.aoEnabled, true);
+  assert.equal(migrated.settings.ssrEnabled, true);
+  assert.equal(migrated.settings.colorGradingEnabled, true);
+  assert.equal(migrated.settings.filmGrainEnabled, true);
+  assert.equal(migrated.settings.dofEnabled, true);
+  assert.equal(migrated.settings.dynamicResEnabled, true);
+  assert.equal(migrated.settings.volumetricsEnabled, true);
 });
 
 

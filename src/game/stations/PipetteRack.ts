@@ -1,7 +1,8 @@
 import * as THREE from 'three/webgpu';
 import { color, float, mix, oscSine, positionLocal, time } from 'three/tsl';
-import { disposeObject3D } from '../core/disposeUtils';
+import { createContactShadowDisc, disposeObject3D } from '../core/disposeUtils';
 import { createBrushedSteelPBRMaterial, createWoodPBRMaterial } from '../core/ProceduralPBRFactory';
+import { createLabGlassMaterial, createSubsurfacePhysicalMaterial } from '../core/TSLMaterialEnhancers';
 
 export class PipetteRack {
   public readonly milkGroup = new THREE.Group();
@@ -93,7 +94,13 @@ export class PipetteRack {
 
     const carton = new THREE.Mesh(
       new THREE.BoxGeometry(0.076, 0.175, 0.076),
-      new THREE.MeshStandardMaterial({ map: cartonTex, color: 0xffffff, roughness: 0.62 })
+      createSubsurfacePhysicalMaterial({
+        map: cartonTex,
+        color: 0xffffff,
+        roughness: 0.56,
+        sssTintHex: 0xffe8c2,
+        sssStrength: 0.16,
+      })
     );
     carton.position.set(-0.16, 0.09, 0.06);
     const cartonPeak = new THREE.Mesh(
@@ -103,12 +110,17 @@ export class PipetteRack {
     cartonPeak.rotation.y = Math.PI / 4;
     cartonPeak.position.set(-0.16, 0.198, 0.06);
 
+    const milkShadow = createContactShadowDisc(0.22, 0.34);
+    milkShadow.position.set(-0.02, 0.004, 0.02);
+    milkShadow.userData.lowMediumContactShadow = true;
+    this.milkGroup.add(milkShadow);
+
     this.milkGlowRing = new THREE.Mesh(
       new THREE.RingGeometry(0.15, 0.195, 24),
       new THREE.MeshStandardMaterial({
         color: 0x10b981,
         emissive: 0x10b981,
-        emissiveIntensity: 1.5,
+        emissiveIntensity: 1.1,
         side: THREE.DoubleSide,
       })
     );
@@ -210,7 +222,13 @@ export class PipetteRack {
     this.ricinAmonBottleGroup.add(ricinJar, ricinStopper, ricinBand);
 
     // Extra borosilicate test tube with rubber stopper (trimmed on MEDIUM/LOW via lodTier)
-    const tubeGlass = new THREE.MeshPhysicalMaterial({ color: 0x80f0ff, transparent: true, opacity: 0.5, roughness: 0.08 });
+    const tubeGlass = createLabGlassMaterial({
+      tintHex: 0x9cf4ff,
+      edgeTintHex: 0x67e8f9,
+      baseOpacity: 0.24,
+      fresnelOpacity: 0.78,
+      roughness: 0.06,
+    });
     const labTube1 = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.18, 10), tubeGlass);
     labTube1.position.set(0.17, 0.115, 0);
     labTube1.userData.lodTier = 'high';
@@ -218,12 +236,18 @@ export class PipetteRack {
     cork1.position.set(0.17, 0.21, 0);
     cork1.userData.lodTier = 'high';
 
+    const pipShadow = createContactShadowDisc(0.20, 0.32);
+    pipShadow.scale.set(1.08, 0.42, 1);
+    pipShadow.position.y = 0.004;
+    pipShadow.userData.lowMediumContactShadow = true;
+    this.pipetteGroup.add(pipShadow);
+
     this.pipetteGlowRing = new THREE.Mesh(
       new THREE.RingGeometry(0.16, 0.21, 24),
       new THREE.MeshStandardMaterial({
         color: 0x00e5ff,
         emissive: 0x00e5ff,
-        emissiveIntensity: 1.8,
+        emissiveIntensity: 1.2,
         side: THREE.DoubleSide,
       })
     );

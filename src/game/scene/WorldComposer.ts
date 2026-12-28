@@ -1,5 +1,7 @@
 import * as THREE from 'three/webgpu';
+import { CSMShadowNode } from 'three/addons/csm/CSMShadowNode.js';
 import { disposeObject3D } from '../core/disposeUtils';
+import type { GraphicsPreset } from '../types';
 
 export interface HorizonPalette {
   skyTop: string;
@@ -53,8 +55,21 @@ export class WorldComposer {
   private horizonGroup = new THREE.Group();
   private sunLight: THREE.DirectionalLight;
   private hemiLight: THREE.HemisphereLight;
+  private windowBounceLight: THREE.PointLight;
+  private csmNode: CSMShadowNode | null = null;
   private activeBackdrop: BaseBackdrop | null = null;
+  private activePreset: GraphicsPreset = 'HIGH';
+  private activeStageId = 1;
   private clutterScale = 1.0;
+
+  // Reusable zero-GC scratch state for shift time-of-day solar progression
+  private readonly baseSunPos = new THREE.Vector3(18, 22, 12);
+  private readonly baseSunColor = new THREE.Color(0xffd2a1);
+  private readonly lateSunWarm = new THREE.Color(0xff9c5b);
+  private readonly lateNightCool = new THREE.Color(0x95bee8);
+  private readonly bounceTmpA = new THREE.Color();
+  private readonly bounceTmpB = new THREE.Color();
+  private shiftProgress = 0;
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
@@ -62,29 +77,106 @@ export class WorldComposer {
     this.scene.add(this.horizonGroup);
 
     // Warm/cool 3-point outdoor daylight contrast rig
-    this.sunLight = new THREE.DirectionalLight(0xffd2a1, 2.35);
-    this.sunLight.position.set(18, 22, 12);
-    this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.set(2048, 2048);
-    this.sunLight.shadow.camera.near = 2;
-    this.sunLight.shadow.camera.far = 65;
-    this.sunLight.shadow.camera.left = -16;
-    this.sunLight.shadow.camera.right = 16;
-    this.sunLight.shadow.camera.top = 16;
-    this.sunLight.shadow.camera.bottom = -16;
-    this.sunLight.shadow.bias = -0.0005;
-    this.sunLight.shadow.normalBias = 0.025;
+    this.sunLight = this.createSunLight(2048, true, true);
     this.scene.add(this.sunLight);
 
     this.hemiLight = new THREE.HemisphereLight(0x8bb6db, 0x805132, 0.85);
     this.scene.add(this.hemiLight);
+
+    // Non-shadow indirect desert/lot bounce spilling through the RV serving window
+    this.windowBounceLight = new THREE.PointLight(0xffe0b2, 0.85, 6.6, 1.6);
+    this.windowBounceLight.position.set(1.48, 1.64, -0.12);
+    this.scene.add(this.windowBounceLight);
+  }
+
+  private createSunLight(mapSize: number, castShadow: boolean, useCsm: boolean): THREE.DirectionalLight {
+    const light = new THREE.DirectionalLight(this.baseSunColor.getHex(), 2.35);
+    light.position.copy(this.baseSunPos);
+    light.castShadow = castShadow;
+    const clampedSize = Math.max(512, mapSize || 1024);
+    light.shadow.mapSize.set(clampedSize, clampedSize);
+    light.shadow.camera.near = 2;
+    light.shadow.camera.far = 65;
+    light.shadow.camera.left = -16;
+    light.shadow.camera.right = 16;
+    light.shadow.camera.top = 16;
+    light.shadow.camera.bottom = -16;
+    light.shadow.bias = -0.0005;
+    light.shadow.normalBias = 0.025;
+
+    if (castShadow && useCsm) {
+      const csm = new CSMShadowNode(light, {
+        cascades: 3,
+        maxFar: 58,
+        mode: 'practical',
+        lightMargin: 45,
+      });
+      csm.fade = true;
+      (light.shadow as unknown as { shadowNode?: CSMShadowNode }).shadowNode = csm;
+      this.csmNode = csm;
+    } else {
+      this.csmNode = null;
+    }
+    return light;
   }
 
   getSunLight(): THREE.DirectionalLight {
     return this.sunLight;
   }
 
+  getActivePalette(): HorizonPalette | null {
+    return this.activeBackdrop?.palette ?? null;
+  }
+
+  /**
+   * Configures 3-cascade CSM (HIGH 1024px / ULTRA 2048px), single PCF shadow (MEDIUM 1024px),
+   * or shadow-off (LOW), cleanly replacing the DirectionalLight so AnalyticLightNode rebuilds
+   * its shadow graph without stale caches.
+   */
+  configureShadows(preset: GraphicsPreset): void {
+    this.activePreset = preset;
+    const useCsm = preset === 'HIGH' || preset === 'ULTRA';
+    const castShadow = preset !== 'LOW';
+    const mapSize = preset === 'ULTRA' ? 2048 : 1024;
+
+    const prevColor = this.sunLight.color.getHex();
+    const prevIntensity = this.sunLight.intensity;
+    const prevPos = this.sunLight.position.clone();
+
+    if (this.csmNode) {
+      this.csmNode.dispose();
+      this.csmNode = null;
+    }
+    if (this.sunLight.shadow.map) {
+      this.sunLight.shadow.map.dispose();
+      this.sunLight.shadow.map = null;
+    }
+    this.scene.remove(this.sunLight);
+
+    this.sunLight = this.createSunLight(mapSize, castShadow, useCsm);
+    this.sunLight.color.setHex(prevColor);
+    this.sunLight.intensity = prevIntensity;
+    this.sunLight.position.copy(prevPos);
+    this.scene.add(this.sunLight);
+
+    this.syncBounceIntensity();
+  }
+
+  private syncBounceIntensity(): void {
+    const stageFactor = this.activeStageId === 4 ? 0.52 : this.activeStageId === 3 ? 0.8 : 1.0;
+    const presetGain =
+      this.activePreset === 'LOW'
+        ? 0.0
+        : this.activePreset === 'ULTRA'
+          ? 0.58
+          : this.activePreset === 'HIGH'
+            ? 0.88
+            : 0.92;
+    this.windowBounceLight.intensity = presetGain * stageFactor;
+  }
+
   setShadowMapSize(size: number): void {
+    if (size <= 0) return;
     if (this.sunLight.shadow.mapSize.x !== size) {
       this.sunLight.shadow.mapSize.set(size, size);
       if (this.sunLight.shadow.map) {
@@ -96,6 +188,32 @@ export class WorldComposer {
 
   setClutterScale(scale: number): void {
     this.clutterScale = scale;
+  }
+
+  /**
+   * Smoothly arcs the directional sun/moon across each 180s shift (~20deg azimuth, subtle elevation drop
+   * & golden-hour warmth over the final 45 seconds) with zero per-frame allocations.
+   */
+  setShiftProgress(norm01: number): void {
+    const t = Math.max(0, Math.min(1, norm01));
+    if (Math.abs(t - this.shiftProgress) < 0.0005) return;
+    this.shiftProgress = t;
+
+    const azDelta = (t - 0.5) * 0.35; // ~20 degrees total sweep
+    const cosA = Math.cos(azDelta);
+    const sinA = Math.sin(azDelta);
+    const rx = this.baseSunPos.x * cosA - this.baseSunPos.z * sinA;
+    const rz = this.baseSunPos.x * sinA + this.baseSunPos.z * cosA;
+    const elevDrop = this.activeStageId === 4 ? Math.sin(t * Math.PI) * 1.4 : -t * 3.1;
+    this.sunLight.position.set(rx, Math.max(7.0, this.baseSunPos.y + elevDrop), rz);
+
+    // Subtle Kelvin warmth shift in final 25% of shift (or crisp moonlit slate on Stage 4)
+    const lateT = Math.max(0, (t - 0.72) / 0.28);
+    if (this.activeStageId === 4) {
+      this.sunLight.color.copy(this.baseSunColor).lerp(this.lateNightCool, lateT * 0.22);
+    } else {
+      this.sunLight.color.copy(this.baseSunColor).lerp(this.lateSunWarm, lateT * 0.34);
+    }
   }
 
   private buildLayer3Horizon(palette: HorizonPalette): void {
@@ -248,14 +366,21 @@ export class WorldComposer {
     const skirt = new THREE.Mesh(skirtGeo, skirtMat);
     this.horizonGroup.add(skirt);
 
-    // 4. Color-Matched FogExp2 & Light Temperature Sync
+    // 4. Color-Matched FogExp2, Stage Solar Rig & Indirect Window Bounce Sync
     this.scene.fog = new THREE.FogExp2(palette.fogHex, palette.fogDensity);
     this.scene.background = new THREE.Color(palette.fogHex);
+    this.baseSunColor.setHex(palette.sunColor);
     this.sunLight.color.setHex(palette.sunColor);
     this.sunLight.intensity = palette.sunIntensity;
     this.hemiLight.color.setHex(palette.hemiSky);
     this.hemiLight.groundColor.setHex(palette.hemiGround);
     this.hemiLight.intensity = palette.hemiIntensity;
+
+    // Tint indirect window bounce light from stage sun + ground bounce colors
+    this.bounceTmpA.setHex(palette.sunColor);
+    this.bounceTmpB.setHex(palette.hemiGround);
+    this.windowBounceLight.color.copy(this.bounceTmpA).lerp(this.bounceTmpB, 0.38);
+    this.syncBounceIntensity();
   }
 
   mountBackdrop(backdrop: BaseBackdrop): void {
@@ -263,7 +388,20 @@ export class WorldComposer {
       this.activeBackdrop.dispose(this.scene);
       this.activeBackdrop = null;
     }
+    this.activeStageId = backdrop.stageId;
+    if (backdrop.stageId === 1) {
+      this.baseSunPos.set(18, 22, 12);
+    } else if (backdrop.stageId === 2) {
+      this.baseSunPos.set(20, 17, 10);
+    } else if (backdrop.stageId === 3) {
+      this.baseSunPos.set(24, 10.5, 6);
+    } else {
+      this.baseSunPos.set(16, 20, -8);
+    }
+    this.sunLight.position.copy(this.baseSunPos);
+    this.shiftProgress = -1;
     this.buildLayer3Horizon(backdrop.palette);
+    this.setShiftProgress(0);
     backdrop.mount(this.scene, this.clutterScale);
     this.activeBackdrop = backdrop;
   }
@@ -277,9 +415,14 @@ export class WorldComposer {
       this.activeBackdrop.dispose(this.scene);
       this.activeBackdrop = null;
     }
+    if (this.csmNode) {
+      this.csmNode.dispose();
+      this.csmNode = null;
+    }
     disposeObject3D(this.horizonGroup);
     this.scene.remove(this.horizonGroup);
     this.scene.remove(this.sunLight);
     this.scene.remove(this.hemiLight);
+    this.scene.remove(this.windowBounceLight);
   }
 }

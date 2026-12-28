@@ -1,6 +1,8 @@
 import * as THREE from 'three/webgpu';
 import { disposeObject3D } from '../core/disposeUtils';
 
+type ParticleKind = 'steam' | 'dust' | 'sparkle' | 'chimney' | 'milk_steam' | 'chaff' | 'ember';
+
 interface ParticleSlot {
   x: number;
   y: number;
@@ -11,38 +13,87 @@ interface ParticleSlot {
   age: number;
   life: number;
   scale: number;
-  kind: 'steam' | 'dust' | 'sparkle' | 'chimney';
+  spin: number;
+  phase: number;
+  kind: ParticleKind;
+}
+
+let cachedPuffTexture: THREE.CanvasTexture | null = null;
+
+function getSoftCloudPuffTexture(): THREE.CanvasTexture {
+  if (cachedPuffTexture) return cachedPuffTexture;
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, size, size);
+
+  // 4-lobe soft Gaussian vapor cloud with zero hard edge polygon silhouette
+  const lobes: [number, number, number, number][] = [
+    [64, 64, 52, 0.56],
+    [48, 56, 36, 0.38],
+    [80, 58, 34, 0.36],
+    [62, 78, 34, 0.34],
+  ];
+  for (const [lx, ly, lr, alpha] of lobes) {
+    const grad = ctx.createRadialGradient(lx, ly, 2, lx, ly, lr);
+    grad.addColorStop(0, `rgba(255, 255, 255, ${alpha})`);
+    grad.addColorStop(0.45, `rgba(255, 255, 255, ${alpha * 0.48})`);
+    grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(lx, ly, lr, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.userData.sharedCachedTexture = true;
+  tex.needsUpdate = true;
+  cachedPuffTexture = tex;
+  return tex;
 }
 
 /**
- * Zero-GC InstancedMesh particle ring buffer for RV Bunsen steam,
+ * Zero-GC InstancedMesh billboarded soft-cloud particle ring buffer for RV Bunsen steam,
+ * milk microfoam vapor, grinder chaff bursts, rising boiler ember sparks,
  * desert sunbeam dust motes, roof exhaust vapor, and 99.1% Blue Crema bursts.
  */
 export class LabComputeParticles {
   public readonly group = new THREE.Group();
   private mesh: THREE.InstancedMesh;
   private slots: ParticleSlot[] = [];
-  private maxCount: number;
+  private readonly capacity: number;
+  private activeCount: number;
   private dummy = new THREE.Object3D();
   private tmpColor = new THREE.Color();
+  private tmpQuat = new THREE.Quaternion();
+  private tmpRollQuat = new THREE.Quaternion();
+  private readonly zAxis = new THREE.Vector3(0, 0, 1);
   private boilerActive = false;
+  private boilerTempC = 72;
   private spawnAccum = 0;
+  private elapsed = 0;
 
-  constructor(maxCount = 420) {
-    this.maxCount = maxCount;
-    const geo = new THREE.DodecahedronGeometry(0.014, 0);
-    const mat = new THREE.MeshStandardMaterial({
+  constructor(initialActiveCount = 650, maxCapacity = 1400) {
+    this.capacity = Math.max(maxCapacity, initialActiveCount);
+    this.activeCount = Math.min(this.capacity, Math.max(80, initialActiveCount));
+
+    const geo = new THREE.PlaneGeometry(0.068, 0.068);
+    const mat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
-      roughness: 0.7,
-      metalness: 0.05,
+      map: getSoftCloudPuffTexture(),
       transparent: true,
-      opacity: 0.54,
+      opacity: 0.62,
       depthWrite: false,
+      side: THREE.DoubleSide,
     });
-    this.mesh = new THREE.InstancedMesh(geo, mat, maxCount);
+    this.mesh = new THREE.InstancedMesh(geo, mat, this.capacity);
     this.mesh.frustumCulled = false;
+    this.mesh.renderOrder = 3;
 
-    for (let i = 0; i < maxCount; i++) {
+    for (let i = 0; i < this.capacity; i++) {
       this.slots.push({
         x: 0,
         y: -10,
@@ -53,6 +104,8 @@ export class LabComputeParticles {
         age: 99,
         life: 1,
         scale: 0,
+        spin: 0,
+        phase: Math.random() * Math.PI * 2,
         kind: 'dust',
       });
       this.dummy.position.set(0, -10, 0);
@@ -64,88 +117,170 @@ export class LabComputeParticles {
     }
 
     // Seed initial ambient sunbeam dust motes safely forward of the camera
-    for (let i = 0; i < Math.min(48, maxCount); i++) {
+    const seedDust = Math.min(54, Math.floor(this.activeCount * 0.16));
+    for (let i = 0; i < seedDust; i++) {
       this.spawnParticle('dust', (Math.random() - 0.5) * 1.9, 0.95 + Math.random() * 1.35, -2.1 + Math.random() * 1.5);
     }
 
     this.group.add(this.mesh);
   }
 
-  setBoilerActive(active: boolean): void {
-    this.boilerActive = active;
+  /**
+   * Dynamically adjusts the active particle ceiling on preset switches without reallocating GPU buffers.
+   */
+  setActiveCount(count: number): void {
+    const clamped = Math.max(80, Math.min(this.capacity, Math.round(count)));
+    if (clamped < this.activeCount) {
+      for (let i = clamped; i < this.activeCount; i++) {
+        this.slots[i].age = 99;
+        this.dummy.position.set(0, -10, 0);
+        this.dummy.scale.set(0, 0, 0);
+        this.dummy.updateMatrix();
+        this.mesh.setMatrixAt(i, this.dummy.matrix);
+      }
+      this.mesh.instanceMatrix.needsUpdate = true;
+    }
+    this.activeCount = clamped;
   }
 
-  emitBlueCremaBurst(x = 0.62, y = 1.32, z = -0.78): void {
-    for (let i = 0; i < 24; i++) {
-      const ang = (i / 24) * Math.PI * 2;
-      const spd = 0.35 + Math.random() * 0.55;
+  setBoilerActive(active: boolean, tempC = 72): void {
+    this.boilerActive = active;
+    this.boilerTempC = tempC;
+  }
+
+  setBoilerTemp(tempC: number): void {
+    this.boilerTempC = tempC;
+  }
+
+  emitBlueCremaBurst(x = 0.72, y = 1.33, z = -0.73): void {
+    for (let i = 0; i < 28; i++) {
+      const ang = (i / 28) * Math.PI * 2;
+      const spd = 0.28 + Math.random() * 0.52;
       const slot = this.findFreeSlot();
       slot.kind = 'sparkle';
       slot.x = x;
       slot.y = y;
       slot.z = z;
       slot.vx = Math.cos(ang) * spd;
-      slot.vy = 0.55 + Math.random() * 0.75;
+      slot.vy = 0.45 + Math.random() * 0.65;
       slot.vz = Math.sin(ang) * spd;
       slot.age = 0;
-      slot.life = 0.65 + Math.random() * 0.45;
-      slot.scale = 1.1 + Math.random() * 0.9;
+      slot.life = 0.6 + Math.random() * 0.42;
+      slot.scale = 0.45 + Math.random() * 0.45;
+      slot.spin = (Math.random() - 0.5) * 4;
+    }
+  }
+
+  emitMilkSteamPuff(x = 0.56, y = 1.33, z = -1.2): void {
+    for (let i = 0; i < 16; i++) {
+      const slot = this.findFreeSlot();
+      slot.kind = 'milk_steam';
+      slot.x = x + (Math.random() - 0.5) * 0.06;
+      slot.y = y;
+      slot.z = z + (Math.random() - 0.5) * 0.06;
+      slot.vx = (Math.random() - 0.5) * 0.24;
+      slot.vy = 0.34 + Math.random() * 0.32;
+      slot.vz = 0.08 + (Math.random() - 0.5) * 0.18;
+      slot.age = 0;
+      slot.life = 0.75 + Math.random() * 0.45;
+      slot.scale = 0.9 + Math.random() * 0.85;
+      slot.spin = (Math.random() - 0.5) * 2.2;
+    }
+  }
+
+  emitGrinderChaffBurst(x = -0.68, y = 1.35, z = -1.2): void {
+    for (let i = 0; i < 18; i++) {
+      const slot = this.findFreeSlot();
+      slot.kind = 'chaff';
+      slot.x = x + (Math.random() - 0.5) * 0.05;
+      slot.y = y;
+      slot.z = z + (Math.random() - 0.5) * 0.04;
+      slot.vx = (Math.random() - 0.5) * 0.26;
+      slot.vy = 0.14 + Math.random() * 0.24;
+      slot.vz = 0.12 + Math.random() * 0.18;
+      slot.age = 0;
+      slot.life = 0.48 + Math.random() * 0.32;
+      slot.scale = 0.26 + Math.random() * 0.24;
+      slot.spin = (Math.random() - 0.5) * 5;
     }
   }
 
   private findFreeSlot(): ParticleSlot {
-    for (const s of this.slots) {
-      if (s.age >= s.life) return s;
+    for (let i = 0; i < this.activeCount; i++) {
+      if (this.slots[i].age >= this.slots[i].life) return this.slots[i];
     }
-    return this.slots[Math.floor(Math.random() * this.slots.length)];
+    return this.slots[Math.floor(Math.random() * this.activeCount)];
   }
 
-  private spawnParticle(kind: ParticleSlot['kind'], x: number, y: number, z: number): void {
+  private spawnParticle(kind: ParticleKind, x: number, y: number, z: number): void {
     const slot = this.findFreeSlot();
     slot.kind = kind;
     slot.x = x;
     slot.y = y;
     slot.z = z;
     slot.age = 0;
+    slot.spin = (Math.random() - 0.5) * 1.6;
+    slot.phase = Math.random() * Math.PI * 2;
 
     if (kind === 'steam') {
-      slot.vx = (Math.random() - 0.5) * 0.14;
-      slot.vy = 0.38 + Math.random() * 0.25;
-      slot.vz = (Math.random() - 0.5) * 0.14;
-      slot.life = 1.0 + Math.random() * 0.7;
-      slot.scale = 1.5 + Math.random() * 1.2;
+      slot.vx = (Math.random() - 0.5) * 0.11;
+      slot.vy = 0.34 + Math.random() * 0.22;
+      slot.vz = (Math.random() - 0.5) * 0.11;
+      slot.life = 1.05 + Math.random() * 0.7;
+      slot.scale = 1.15 + Math.random() * 0.95;
     } else if (kind === 'chimney') {
-      slot.vx = 0.22 + Math.random() * 0.25;
-      slot.vy = 0.65 + Math.random() * 0.45;
+      slot.vx = 0.24 + Math.random() * 0.24;
+      slot.vy = 0.62 + Math.random() * 0.42;
       slot.vz = (Math.random() - 0.5) * 0.18;
-      slot.life = 2.4 + Math.random() * 1.4;
-      slot.scale = 4.2 + Math.random() * 3.8;
+      slot.life = 2.5 + Math.random() * 1.4;
+      slot.scale = 3.2 + Math.random() * 3.0;
+    } else if (kind === 'ember') {
+      slot.vx = (Math.random() - 0.5) * 0.16;
+      slot.vy = 0.48 + Math.random() * 0.36;
+      slot.vz = (Math.random() - 0.5) * 0.16;
+      slot.life = 0.55 + Math.random() * 0.38;
+      slot.scale = 0.22 + Math.random() * 0.16;
     } else {
-      slot.vx = (Math.random() - 0.5) * 0.05;
-      slot.vy = 0.015 + Math.random() * 0.03;
-      slot.vz = (Math.random() - 0.5) * 0.05;
-      slot.life = 4.0 + Math.random() * 3.5;
-      slot.scale = 0.32 + Math.random() * 0.24;
+      slot.vx = (Math.random() - 0.5) * 0.045;
+      slot.vy = 0.012 + Math.random() * 0.025;
+      slot.vz = (Math.random() - 0.5) * 0.045;
+      slot.life = 4.2 + Math.random() * 3.6;
+      slot.scale = 0.24 + Math.random() * 0.18;
     }
   }
 
-  update(dt: number): void {
+  update(dt: number, cameraQuaternion?: THREE.Quaternion): void {
+    this.elapsed += dt;
     this.spawnAccum += dt;
-    if (this.spawnAccum > 0.09) {
+    const spawnCadence = this.activeCount >= 900 ? 0.065 : 0.09;
+    if (this.spawnAccum > spawnCadence) {
       this.spawnAccum = 0;
       // Roof exhaust vapor (always gently rising for Title/Credits & exterior life)
       this.spawnParticle('chimney', -0.68, 3.58, -1.25);
 
-      // Bunsen boiler steam plume when boiling
+      // Bunsen boiler steam plume + >92C rising amber micro-sparks
       if (this.boilerActive) {
-        this.spawnParticle('steam', -0.22, 1.56, -1.35);
-        this.spawnParticle('steam', -0.22, 1.58, -1.33);
-      } else if (Math.random() < 0.28) {
-        this.spawnParticle('dust', (Math.random() - 0.5) * 1.9, 0.95 + Math.random() * 1.35, -2.0 + Math.random() * 1.4);
+        this.spawnParticle('steam', -0.2, 1.56, -1.32);
+        this.spawnParticle('steam', -0.2, 1.58, -1.3);
+        if (this.boilerTempC > 92 && Math.random() < 0.75) {
+          this.spawnParticle(
+            'ember',
+            -0.2 + (Math.random() - 0.5) * 0.08,
+            1.36,
+            -1.32 + (Math.random() - 0.5) * 0.08
+          );
+        }
+      } else if (Math.random() < 0.34) {
+        this.spawnParticle(
+          'dust',
+          (Math.random() - 0.5) * 1.9,
+          0.95 + Math.random() * 1.35,
+          -2.0 + Math.random() * 1.4
+        );
       }
     }
 
-    for (let i = 0; i < this.maxCount; i++) {
+    for (let i = 0; i < this.activeCount; i++) {
       const s = this.slots[i];
       if (s.age >= s.life) {
         this.dummy.position.set(0, -10, 0);
@@ -157,24 +292,49 @@ export class LabComputeParticles {
 
       s.age += dt;
       const t = s.age / s.life;
+
+      // Curl-like organic horizontal turbulence drift on vapor & dust
+      if (s.kind === 'steam' || s.kind === 'chimney' || s.kind === 'milk_steam' || s.kind === 'dust') {
+        const curlFreq = s.kind === 'dust' ? 1.1 : 2.6;
+        const curlAmp = s.kind === 'chimney' ? 0.24 : s.kind === 'dust' ? 0.028 : 0.085;
+        s.vx += Math.sin(this.elapsed * curlFreq + s.y * 4.2 + s.phase) * curlAmp * dt;
+        s.vz += Math.cos(this.elapsed * (curlFreq * 0.85) + s.x * 4.2 + s.phase) * curlAmp * dt;
+      }
+
       s.x += s.vx * dt;
       s.y += s.vy * dt;
       s.z += s.vz * dt;
-      if (s.kind === 'sparkle') {
-        s.vy -= 1.4 * dt;
+
+      if (s.kind === 'sparkle' || s.kind === 'chaff') {
+        s.vy -= 1.35 * dt;
       }
 
-      const env = t < 0.2 ? t / 0.2 : Math.max(0, 1 - (t - 0.2) / 0.8);
-      const curScale = s.scale * env * (s.kind === 'chimney' || s.kind === 'steam' ? 1 + t * 1.3 : 1);
+      const env = t < 0.18 ? t / 0.18 : Math.max(0, 1 - (t - 0.18) / 0.82);
+      const puffGrowth =
+        s.kind === 'chimney' || s.kind === 'steam' || s.kind === 'milk_steam' ? 1 + t * 1.45 : 1;
+      const curScale = s.scale * env * puffGrowth;
 
       this.dummy.position.set(s.x, s.y, s.z);
       this.dummy.scale.set(curScale, curScale, curScale);
-      this.dummy.rotation.set(t * 2, t * 3, 0);
+      if (cameraQuaternion) {
+        this.tmpQuat.copy(cameraQuaternion);
+        this.tmpRollQuat.setFromAxisAngle(this.zAxis, s.phase + s.age * s.spin);
+        this.tmpQuat.multiply(this.tmpRollQuat);
+        this.dummy.quaternion.copy(this.tmpQuat);
+      } else {
+        this.dummy.rotation.set(0, 0, s.phase + s.age * s.spin);
+      }
       this.dummy.updateMatrix();
       this.mesh.setMatrixAt(i, this.dummy.matrix);
 
       if (s.kind === 'sparkle') {
         this.tmpColor.setHex(0x00e5ff);
+      } else if (s.kind === 'ember') {
+        this.tmpColor.setHex(0xffb020);
+      } else if (s.kind === 'chaff') {
+        this.tmpColor.setHex(0x4b2a16);
+      } else if (s.kind === 'milk_steam') {
+        this.tmpColor.setHex(0xfff7e8);
       } else if (s.kind === 'dust') {
         this.tmpColor.setHex(0xffe1ad);
       } else {

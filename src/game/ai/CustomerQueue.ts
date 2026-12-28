@@ -8,6 +8,7 @@ import { createSecretNpcPoloCapRig } from '../assets/characters/secretNpcPoloCap
 import { createSecretNpcSkaterRig } from '../assets/characters/secretNpcSkater';
 import { createSecretNpcHikerRig } from '../assets/characters/secretNpcHiker';
 import { BalanceEngine } from '../systems/BalanceEngine';
+import { updateHeadLookAt } from '../assets/characters/characterUtils';
 import type { ActiveCustomerSnapshot, CompanionId, CustomerArchetype, RecipeId } from '../types';
 
 export interface ActiveCustomerEntity {
@@ -17,7 +18,9 @@ export interface ActiveCustomerEntity {
   tucoRig?: TucoRig;
   secretRig?: SecretNpcRig;
   targetPos: THREE.Vector3;
+  departMidPos: THREE.Vector3;
   departPos: THREE.Vector3;
+  departMidReached: boolean;
   leaving: boolean;
   leaveTimer: number;
 }
@@ -28,6 +31,8 @@ export class CustomerQueue {
   private departing: ActiveCustomerEntity[] = [];
   private spawnDelay = 1.2;
   private idCounter = 1;
+  private cupGlanceTimer = 0;
+  private readonly cupLookPos = new THREE.Vector3(0.72, 1.32, -0.73);
   private onWalkout: (customer: ActiveCustomerSnapshot) => void;
 
   constructor(onWalkout: (customer: ActiveCustomerSnapshot) => void) {
@@ -180,7 +185,10 @@ export class CustomerQueue {
       tucoRig,
       secretRig,
       targetPos: new THREE.Vector3(1.88, 0, -0.22),
-      departPos: new THREE.Vector3(6.8, 0, 2.2),
+      // Curved north-front departure clears Krazy Cake (X>=4.86), Tuco Lowrider (X>=4.5), Hank (2.48,-0.82), Sprout & Jane (+Z)
+      departMidPos: new THREE.Vector3(2.95, 0, -2.25),
+      departPos: new THREE.Vector3(4.35, 0, -6.4),
+      departMidReached: false,
       leaving: false,
       leaveTimer: 0,
     };
@@ -192,11 +200,23 @@ export class CustomerQueue {
     if (!this.current) return;
     const ent = this.current;
     ent.snapshot.status = angry ? 'angry' : 'served';
+    if (angry) {
+      ent.genericRig?.triggerAngryRecoil?.();
+    } else {
+      ent.genericRig?.setCarryingCup?.(true);
+    }
     ent.leaving = true;
     ent.leaveTimer = delayBeforeWalk;
     this.departing.push(ent);
     this.current = null;
     this.spawnDelay = 1.65;
+  }
+
+  /**
+   * Directs the waiting customer's gaze down toward cupOnCounter briefly when a brew completes or Blue Crema lands.
+   */
+  triggerCupGlance(duration = 0.9): void {
+    this.cupGlanceTimer = Math.max(this.cupGlanceTimer, duration);
   }
 
   restorePatience(deltaPct: number): void {
@@ -238,9 +258,13 @@ export class CustomerQueue {
       withdrawalFrozen?: boolean;
       stakeoutSpawnSlowdown?: boolean;
       stepBackForTwins?: boolean;
+      walterWorldPos?: THREE.Vector3;
     }
   ): { spawnedRare?: CustomerArchetype } {
     let spawnedRare: CustomerArchetype | undefined;
+    if (this.cupGlanceTimer > 0) {
+      this.cupGlanceTimer = Math.max(0, this.cupGlanceTimer - dt);
+    }
 
     if (!this.current && opts.allowSpawning && !opts.stepBackForTwins) {
       const spawnRate = opts.stakeoutSpawnSlowdown ? 0.75 : 1.0; // -25% spawns at 75%+ DEA Stakeout
@@ -308,9 +332,19 @@ export class CustomerQueue {
         }
       }
 
+      const lookAtPos =
+        ent.snapshot.status === 'waiting' && !opts.stepBackForTwins
+          ? this.cupGlanceTimer > 0
+            ? this.cupLookPos
+            : opts.walterWorldPos ?? null
+          : null;
+      ent.genericRig?.setLookTarget?.(lookAtPos);
       ent.genericRig?.update(dt, elapsed);
       ent.tucoRig?.update(dt, elapsed);
       ent.secretRig?.update(dt, elapsed);
+      if (ent.secretRig && lookAtPos) {
+        updateHeadLookAt(ent.secretRig.parts, lookAtPos, dt, 0.56, 0.25);
+      }
     }
 
     // Update departing customers smoothly walking away
@@ -321,17 +355,33 @@ export class CustomerQueue {
       } else {
         ent.genericRig?.setWalking(true);
         ent.secretRig?.setPoseMode('walk');
-        ent.group.rotation.y = Math.PI / 3;
-        ent.group.position.lerp(ent.departPos, 1 - Math.exp(-2.8 * dt));
-        if (ent.group.position.distanceTo(ent.departPos) < 0.35) {
+        const nextWaypoint = ent.departMidReached ? ent.departPos : ent.departMidPos;
+        const wdx = nextWaypoint.x - ent.group.position.x;
+        const wdz = nextWaypoint.z - ent.group.position.z;
+        ent.group.rotation.y = Math.atan2(wdx, wdz);
+        ent.group.position.lerp(nextWaypoint, 1 - Math.exp(-2.8 * dt));
+        if (!ent.departMidReached && ent.group.position.distanceTo(ent.departMidPos) < 0.45) {
+          ent.departMidReached = true;
+        }
+        if (ent.departMidReached && ent.group.position.distanceTo(ent.departPos) < 0.35) {
           this.disposeEntity(ent);
           this.departing.splice(i, 1);
           continue;
         }
       }
+      const lookAtPos =
+        ent.snapshot.status === 'waiting' && !opts.stepBackForTwins
+          ? this.cupGlanceTimer > 0
+            ? this.cupLookPos
+            : opts.walterWorldPos ?? null
+          : null;
+      ent.genericRig?.setLookTarget?.(lookAtPos);
       ent.genericRig?.update(dt, elapsed);
       ent.tucoRig?.update(dt, elapsed);
       ent.secretRig?.update(dt, elapsed);
+      if (ent.secretRig && lookAtPos) {
+        updateHeadLookAt(ent.secretRig.parts, lookAtPos, dt, 0.56, 0.25);
+      }
     }
 
     return { spawnedRare };

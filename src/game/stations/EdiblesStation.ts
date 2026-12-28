@@ -1,6 +1,7 @@
 import * as THREE from 'three/webgpu';
-import { disposeObject3D } from '../core/disposeUtils';
+import { createContactShadowDisc, disposeObject3D } from '../core/disposeUtils';
 import { createBrushedSteelPBRMaterial } from '../core/ProceduralPBRFactory';
+import { createLabGlassMaterial } from '../core/TSLMaterialEnhancers';
 
 export class EdiblesStation {
   public readonly group = new THREE.Group();
@@ -12,13 +13,14 @@ export class EdiblesStation {
 
     const frameMat = createBrushedSteelPBRMaterial({ color: 0x3b4248, roughness: 0.36, metalness: 0.78 });
     const brassMat = new THREE.MeshStandardMaterial({ color: 0xc59a4a, roughness: 0.32, metalness: 0.85 });
-    const domeMat = new THREE.MeshPhysicalMaterial({
-      color: 0xf4faff,
-      roughness: 0.08,
-      metalness: 0.04,
-      transparent: true,
-      opacity: 0.32,
-      clearcoat: 1.0,
+    const domeMat = createLabGlassMaterial({
+      tintHex: 0xf4faff,
+      edgeTintHex: 0xcbeee9,
+      baseOpacity: 0.16,
+      fresnelOpacity: 0.68,
+      roughness: 0.06,
+      transmissionOnUltra: true,
+      thickness: 0.04,
     });
     const parchmentMat = new THREE.MeshStandardMaterial({ color: 0xf2e8d4, roughness: 0.88 });
     const brownieMat = new THREE.MeshStandardMaterial({ color: 0x3a1e10, roughness: 0.82 });
@@ -88,12 +90,18 @@ export class EdiblesStation {
     const topBar = new THREE.Mesh(new THREE.BoxGeometry(0.23, 0.012, 0.33), frameMat);
     topBar.position.y = 0.176;
 
+    const contactShadow = createContactShadowDisc(0.18, 0.32);
+    contactShadow.scale.set(0.68, 0.98, 1);
+    contactShadow.position.y = 0.004;
+    contactShadow.userData.lowMediumContactShadow = true;
+    this.group.add(contactShadow);
+
     this.glowRing = new THREE.Mesh(
       new THREE.RingGeometry(0.14, 0.185, 24),
       new THREE.MeshStandardMaterial({
         color: 0xf59e0b,
         emissive: 0xf59e0b,
-        emissiveIntensity: 1.5,
+        emissiveIntensity: 1.1,
         side: THREE.DoubleSide,
       })
     );

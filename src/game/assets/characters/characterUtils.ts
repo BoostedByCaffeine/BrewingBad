@@ -5,6 +5,7 @@ import {
   getProceduralDetailBudget,
   type FabricPattern,
 } from '../../core/ProceduralPBRFactory';
+import { createSubsurfacePhysicalMaterial } from '../../core/TSLMaterialEnhancers';
 
 export interface FaceTextureOptions {
   skinHex: string;
@@ -397,26 +398,30 @@ export function createSculptedHead(
   }
   geo.computeVertexNormals();
 
-  const headMat = new THREE.MeshPhysicalMaterial({
+  const headMat = createSubsurfacePhysicalMaterial({
     map: faceTex,
     color: 0xf7efe8,
-    roughness: 0.7,
+    roughness: 0.68,
     metalness: 0.01,
     sheen: 0.14,
     sheenRoughness: 0.78,
     sheenColor: new THREE.Color(0xe8b89e),
+    sssTintHex: 0xff8a5b,
+    sssStrength: 0.22,
   });
   const cranium = new THREE.Mesh(geo, headMat);
   cranium.rotation.y = -Math.PI / 2;
   cranium.castShadow = true;
   cranium.receiveShadow = true;
 
-  // Sculpted ears with inner rim
-  const earMat = new THREE.MeshPhysicalMaterial({
+  // Sculpted ears with warm backlit subsurface translucency
+  const earMat = createSubsurfacePhysicalMaterial({
     color: skinColor,
     roughness: 0.62,
     sheen: 0.18,
     sheenColor: new THREE.Color(0xffccb2),
+    sssTintHex: 0xff7a4d,
+    sssStrength: 0.28,
   });
   const earInnerMat = new THREE.MeshStandardMaterial({
     color: new THREE.Color(skinColor).multiplyScalar(0.76),
@@ -555,6 +560,7 @@ export interface HumanoidRigParts {
   shinR: THREE.Group;
   blinkTimer: number;
   nextBlinkAt: number;
+  doubleBlinkPending?: boolean;
 }
 
 export function createBaseHumanoidRig(opts: {
@@ -592,12 +598,14 @@ export function createBaseHumanoidRig(opts: {
   // Ground contact shadow flush at Y = 0
   root.add(createContactShadowDisc(0.46, 0.42));
 
-  const skinMat = new THREE.MeshPhysicalMaterial({
+  const skinMat = createSubsurfacePhysicalMaterial({
     color: opts.skinColor,
     roughness: 0.58,
     metalness: 0.02,
     sheen: 0.2,
     sheenColor: new THREE.Color(0xffcfb8),
+    sssTintHex: 0xff8a5b,
+    sssStrength: 0.18,
   });
   const shirtMat = createFabricPBRMaterial({
     color: opts.shirtColor,
@@ -847,23 +855,70 @@ export function createBaseHumanoidRig(opts: {
 }
 
 /**
- * Animates subtle breathing chest motion and periodic natural eye blinks on any flagship rig.
+ * Animates subtle breathing chest motion and periodic natural eye blinks (with 18% double-blink) on any flagship rig.
  */
 export function updateRigBlinkingAndBreath(parts: HumanoidRigParts, dt: number, elapsed: number): void {
   parts.blinkTimer += dt;
   const lidL = parts.head.userData.eyelidL as THREE.Mesh | undefined;
   const lidR = parts.head.userData.eyelidR as THREE.Mesh | undefined;
   if (lidL && lidR) {
-    const blinking = parts.blinkTimer >= parts.nextBlinkAt && parts.blinkTimer <= parts.nextBlinkAt + 0.13;
+    const blinking = parts.blinkTimer >= parts.nextBlinkAt && parts.blinkTimer <= parts.nextBlinkAt + 0.125;
     lidL.visible = blinking;
     lidR.visible = blinking;
-    if (parts.blinkTimer > parts.nextBlinkAt + 0.13) {
+    if (parts.blinkTimer > parts.nextBlinkAt + 0.125) {
       parts.blinkTimer = 0;
-      parts.nextBlinkAt = 2.6 + Math.random() * 3.4;
+      if (parts.doubleBlinkPending) {
+        parts.doubleBlinkPending = false;
+        parts.nextBlinkAt = 2.6 + Math.random() * 3.4;
+      } else if (Math.random() < 0.18) {
+        // Natural quick double-blink
+        parts.doubleBlinkPending = true;
+        parts.nextBlinkAt = 0.11;
+      } else {
+        parts.nextBlinkAt = 2.6 + Math.random() * 3.4;
+      }
     }
   }
   const breath = 1 + Math.sin(elapsed * 2.2) * 0.012;
   parts.torso.scale.set(breath, 1, breath);
+}
+
+// Reusable scratch objects for zero-GC world-space head look-at solver
+const _lookMatParentInv = new THREE.Matrix4();
+const _lookTargetLocal = new THREE.Vector3();
+const _lookDelta = new THREE.Vector3();
+
+/**
+ * Zero-GC damped world-space neck/head look-at tracker.
+ * Smoothly rotates `parts.head` toward `targetWorldPos` clamped to anatomical neck limits.
+ */
+export function updateHeadLookAt(
+  parts: HumanoidRigParts,
+  targetWorldPos: THREE.Vector3,
+  dt: number,
+  maxYaw = 0.62,
+  maxPitch = 0.32
+): void {
+  const parent = parts.head.parent;
+  if (!parent) return;
+
+  parent.updateWorldMatrix(true, false);
+  _lookMatParentInv.copy(parent.matrixWorld).invert();
+  _lookTargetLocal.copy(targetWorldPos).applyMatrix4(_lookMatParentInv);
+  _lookDelta.subVectors(_lookTargetLocal, parts.head.position);
+
+  const horiz = Math.hypot(_lookDelta.x, _lookDelta.z);
+  if (horiz < 1e-4 && Math.abs(_lookDelta.y) < 1e-4) return;
+
+  // Front of sculpted head faces +Z in local parent space
+  const rawYaw = Math.atan2(_lookDelta.x, _lookDelta.z);
+  const rawPitch = -Math.atan2(_lookDelta.y, Math.max(0.05, horiz));
+  const clampedYaw = Math.max(-maxYaw, Math.min(maxYaw, rawYaw));
+  const clampedPitch = Math.max(-maxPitch, Math.min(maxPitch, rawPitch));
+
+  const k = 1 - Math.exp(-7 * dt);
+  parts.head.rotation.y += (clampedYaw - parts.head.rotation.y) * k;
+  parts.head.rotation.x += (clampedPitch - parts.head.rotation.x) * k;
 }
 
 // Reusable scratch vectors/matrices for zero-GC analytic 2-bone IK

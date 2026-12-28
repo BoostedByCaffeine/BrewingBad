@@ -32,23 +32,25 @@ export interface RivalTrafficCallbacks {
   onPoachedToRV: (shopperName: string) => void;
 }
 
-const KRAZY_COUNTER_WORLD = new THREE.Vector3(7.17, 0, -1.64);
+const KRAZY_COUNTER_WORLD = new THREE.Vector3(6.45, 0, -1.78);
+// Positioned strictly in front of Krazy-Bake (5.95, -0.95) & porch deck (shack-local lz >= 3.05), clear of RV Lane 4 (X=3.85)
 const KRAZY_QUEUE_SLOTS: { x: number; z: number }[] = [
-  { x: 6.72, z: -0.92 },
-  { x: 6.24, z: -0.15 },
-  { x: 7.42, z: -0.34 },
+  { x: 5.18, z: -0.62 },
+  { x: 4.82, z: -1.52 },
+  { x: 5.12, z: 0.36 },
 ];
 
+// All spawn & exit anchors lie on the open south-front desert lot so shoppers never walk through Krazy Cake's walls
 const SPAWN_POINTS: { x: number; z: number }[] = [
-  { x: 12.6, z: 2.8 },
-  { x: 13.4, z: -4.2 },
-  { x: 10.8, z: 5.4 },
+  { x: 6.6, z: 5.8 },
+  { x: 8.2, z: 5.4 },
+  { x: 5.4, z: 6.2 },
 ];
 
 const EXIT_POINTS: { x: number; z: number }[] = [
-  { x: 14.2, z: 3.6 },
-  { x: 13.8, z: -6.2 },
-  { x: 12.5, z: 6.8 },
+  { x: 9.8, z: 6.2 },
+  { x: 6.8, z: 7.2 },
+  { x: 11.2, z: 4.8 },
 ];
 
 /**
@@ -193,8 +195,8 @@ export class RivalShopTraffic {
 
     const slot = KRAZY_QUEUE_SLOTS[slotIndex];
     const spawn = SPAWN_POINTS[this.nextId % SPAWN_POINTS.length];
-    const startX = startNearSlot ? slot.x + 1.2 : spawn.x;
-    const startZ = startNearSlot ? slot.z + 1.1 : spawn.z;
+    const startX = startNearSlot ? slot.x - 0.35 : spawn.x;
+    const startZ = startNearSlot ? slot.z + 1.45 : spawn.z;
 
     rig.group.position.set(startX, 0, startZ);
     rig.setWalking(true);

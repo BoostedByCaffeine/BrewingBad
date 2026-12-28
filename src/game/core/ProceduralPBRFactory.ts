@@ -5,6 +5,8 @@ export interface ProceduralDetailBudget {
   preset: GraphicsPreset;
   texSize: number;
   useNormalMaps: boolean;
+  useRoughnessMaps: boolean;
+  useAoMaps: boolean;
   anisotropy: number;
   headSegmentsW: number;
   headSegmentsH: number;
@@ -24,6 +26,8 @@ export function getProceduralDetailBudget(): ProceduralDetailBudget {
       preset: 'LOW',
       texSize: 128,
       useNormalMaps: false,
+      useRoughnessMaps: false,
+      useAoMaps: false,
       anisotropy: 1,
       headSegmentsW: 20,
       headSegmentsH: 14,
@@ -36,6 +40,8 @@ export function getProceduralDetailBudget(): ProceduralDetailBudget {
       preset: 'ULTRA',
       texSize: 512,
       useNormalMaps: true,
+      useRoughnessMaps: true,
+      useAoMaps: true,
       anisotropy: 12,
       headSegmentsW: 56,
       headSegmentsH: 42,
@@ -48,6 +54,8 @@ export function getProceduralDetailBudget(): ProceduralDetailBudget {
       preset: 'MEDIUM',
       texSize: 256,
       useNormalMaps: true,
+      useRoughnessMaps: true,
+      useAoMaps: false,
       anisotropy: 4,
       headSegmentsW: 28,
       headSegmentsH: 20,
@@ -59,6 +67,8 @@ export function getProceduralDetailBudget(): ProceduralDetailBudget {
     preset: 'HIGH',
     texSize: 512,
     useNormalMaps: true,
+    useRoughnessMaps: true,
+    useAoMaps: true,
     anisotropy: 8,
     headSegmentsW: 48,
     headSegmentsH: 36,
@@ -67,13 +77,15 @@ export function getProceduralDetailBudget(): ProceduralDetailBudget {
   };
 }
 
-interface CachedTexPair {
+interface CachedPBRSet {
   map: THREE.CanvasTexture;
   normalMap: THREE.CanvasTexture | null;
+  roughnessMap: THREE.CanvasTexture | null;
+  aoMap: THREE.CanvasTexture | null;
 }
 
 // Unified shared texture cache across all procedural PBR surfaces to eliminate redundant Canvas/Sobel work
-const sharedPbrTexCache = new Map<string, CachedTexPair>();
+const sharedPbrTexCache = new Map<string, CachedPBRSet>();
 
 function markSharedTex(tex: THREE.CanvasTexture | null): THREE.CanvasTexture | null {
   if (tex) {
@@ -82,14 +94,155 @@ function markSharedTex(tex: THREE.CanvasTexture | null): THREE.CanvasTexture | n
   return tex;
 }
 
-function getOrBuildCachedPair(key: string, builder: () => CachedTexPair): CachedTexPair {
+function getOrBuildCachedPBRSet(key: string, builder: () => CachedPBRSet): CachedPBRSet {
   const existing = sharedPbrTexCache.get(key);
   if (existing) return existing;
   const built = builder();
   markSharedTex(built.map);
   markSharedTex(built.normalMap);
+  markSharedTex(built.roughnessMap);
+  markSharedTex(built.aoMap);
   sharedPbrTexCache.set(key, built);
   return built;
+}
+
+/**
+ * Derives a linear procedural roughnessMap from a height canvas plus optional wear/smudge variation.
+ * Encodes exact physical roughness [minRough..maxRough] directly into RGB so material.roughness = 1.0.
+ */
+export function heightCanvasToRoughnessTexture(
+  heightCanvas: HTMLCanvasElement,
+  opts: {
+    minRough: number;
+    maxRough: number;
+    invert?: boolean;
+    repeatX?: number;
+    repeatY?: number;
+    wearStyle?: 'none' | 'steel_smudge' | 'worn_aisle' | 'lower_dust' | 'asphalt_oil';
+    seed?: number;
+  }
+): THREE.CanvasTexture {
+  const w = heightCanvas.width;
+  const h = heightCanvas.height;
+  const src = heightCanvas.getContext('2d')!.getImageData(0, 0, w, h).data;
+
+  const outCanvas = document.createElement('canvas');
+  outCanvas.width = w;
+  outCanvas.height = h;
+  const outCtx = outCanvas.getContext('2d')!;
+  const outImg = outCtx.createImageData(w, h);
+  const dst = outImg.data;
+  const span = Math.max(0.02, opts.maxRough - opts.minRough);
+  const invert = opts.invert ?? true;
+
+  for (let y = 0; y < h; y++) {
+    const ny = y / h;
+    for (let x = 0; x < w; x++) {
+      const idx = (y * w + x) * 4;
+      const hv = src[idx] / 255;
+      const t = invert ? 1 - hv : hv;
+      let r = opts.minRough + t * span;
+
+      if (opts.wearStyle === 'worn_aisle') {
+        const edgeDist = Math.abs(x / w - 0.5) * 2;
+        r = r * (0.78 + edgeDist * 0.32);
+      } else if (opts.wearStyle === 'lower_dust' && ny > 0.62) {
+        const dustT = (ny - 0.62) / 0.38;
+        r = r + (0.93 - r) * dustT * 0.75;
+      }
+
+      const byte = Math.max(12, Math.min(250, Math.round(r * 255)));
+      dst[idx] = byte;
+      dst[idx + 1] = byte;
+      dst[idx + 2] = byte;
+      dst[idx + 3] = 255;
+    }
+  }
+  outCtx.putImageData(outImg, 0, 0);
+
+  // Overlay subtle micro-surface smudges or glossy oil patches
+  const rand = seededRand(opts.seed ?? 733);
+  if (opts.wearStyle === 'steel_smudge') {
+    for (let i = 0; i < 6; i++) {
+      const cx = rand() * w;
+      const cy = rand() * h;
+      const rad = w * (0.08 + rand() * 0.14);
+      const val = Math.round((opts.maxRough * 0.92) * 255);
+      outCtx.strokeStyle = `rgba(${val},${val},${val},0.28)`;
+      outCtx.lineWidth = Math.max(2, w * 0.015);
+      outCtx.beginPath();
+      outCtx.arc(cx, cy, rad, 0, Math.PI * 2);
+      outCtx.stroke();
+    }
+  } else if (opts.wearStyle === 'asphalt_oil') {
+    for (let i = 0; i < 5; i++) {
+      const cx = rand() * w;
+      const cy = rand() * h;
+      const rad = w * (0.09 + rand() * 0.16);
+      const oilVal = Math.round(0.38 * 255);
+      const g = outCtx.createRadialGradient(cx, cy, 2, cx, cy, rad);
+      g.addColorStop(0, `rgba(${oilVal},${oilVal},${oilVal},0.55)`);
+      g.addColorStop(1, `rgba(${oilVal},${oilVal},${oilVal},0)`);
+      outCtx.fillStyle = g;
+      outCtx.fillRect(cx - rad, cy - rad, rad * 2, rad * 2);
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(outCanvas);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(opts.repeatX ?? 1, opts.repeatY ?? 1);
+  tex.anisotropy = getProceduralDetailBudget().anisotropy;
+  tex.userData = { sharedCachedTexture: true };
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Derives a linear procedural crevice aoMap from a height canvas (explicitly bound to UV channel 0
+ * so all standard primitives and GeometryMergeUtils meshes sample AO without requiring uv1).
+ */
+export function heightCanvasToAoTexture(
+  heightCanvas: HTMLCanvasElement,
+  opts: { minAo?: number; repeatX?: number; repeatY?: number } = {}
+): THREE.CanvasTexture {
+  const w = heightCanvas.width;
+  const h = heightCanvas.height;
+  const src = heightCanvas.getContext('2d')!.getImageData(0, 0, w, h).data;
+
+  const outCanvas = document.createElement('canvas');
+  outCanvas.width = w;
+  outCanvas.height = h;
+  const outCtx = outCanvas.getContext('2d')!;
+  const outImg = outCtx.createImageData(w, h);
+  const dst = outImg.data;
+  const minAo = opts.minAo ?? 0.56;
+
+  for (let i = 0; i < w * h; i++) {
+    const idx = i * 4;
+    const hv = src[idx] / 255;
+    // Emphasize deep crevices (low height -> darkened AO) while keeping flat/raised faces near 1.0
+    const cavity = Math.min(1, Math.pow(hv / 0.62, 0.85));
+    const ao = minAo + (1 - minAo) * cavity;
+    const byte = Math.max(80, Math.min(255, Math.round(ao * 255)));
+    dst[idx] = byte;
+    dst[idx + 1] = byte;
+    dst[idx + 2] = byte;
+    dst[idx + 3] = 255;
+  }
+  outCtx.putImageData(outImg, 0, 0);
+
+  const tex = new THREE.CanvasTexture(outCanvas);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.channel = 0;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(opts.repeatX ?? 1, opts.repeatY ?? 1);
+  tex.anisotropy = getProceduralDetailBudget().anisotropy;
+  tex.userData = { sharedCachedTexture: true };
+  tex.needsUpdate = true;
+  return tex;
 }
 
 export function getSharedPbrCacheSize(): number {
@@ -202,9 +355,11 @@ export function createFabricPBRMaterial(opts: FabricMaterialOptions): THREE.Mesh
   const size = Math.min(budget.texSize, 256);
   const rx = opts.repeatX ?? 3;
   const ry = opts.repeatY ?? 3;
-  const key = `fabric_${opts.pattern}_${opts.color}_${opts.accentColor ?? 0}_${size}_${rx}_${ry}_${budget.useNormalMaps}`;
+  const key = `fabric_${opts.pattern}_${opts.color}_${opts.accentColor ?? 0}_${size}_${rx}_${ry}_${budget.useNormalMaps}_${budget.useRoughnessMaps}_${budget.useAoMaps}`;
+  const isGlossy = opts.pattern === 'leather' || opts.pattern === 'baroque_silk' || opts.pattern === 'tyvek';
+  const baseRough = opts.roughness ?? (isGlossy ? 0.5 : 0.86);
 
-  const pair = getOrBuildCachedPair(key, () => {
+  const pair = getOrBuildCachedPBRSet(key, () => {
     const colorCanvas = document.createElement('canvas');
     colorCanvas.width = size;
     colorCanvas.height = size;
@@ -388,17 +543,29 @@ export function createFabricPBRMaterial(opts: FabricMaterialOptions): THREE.Mesh
     const normalMap = budget.useNormalMaps
       ? heightCanvasToNormalTexture(heightCanvas, normalStrength, rx, ry)
       : null;
+    const roughnessMap = budget.useRoughnessMaps
+      ? heightCanvasToRoughnessTexture(heightCanvas, {
+          minRough: Math.max(0.28, baseRough - 0.14),
+          maxRough: Math.min(0.96, baseRough + 0.12),
+          repeatX: rx,
+          repeatY: ry,
+        })
+      : null;
+    const aoMap = budget.useAoMaps
+      ? heightCanvasToAoTexture(heightCanvas, { minAo: 0.62, repeatX: rx, repeatY: ry })
+      : null;
 
-    return { map, normalMap };
+    return { map, normalMap, roughnessMap, aoMap };
   });
 
-  const isGlossy = opts.pattern === 'leather' || opts.pattern === 'baroque_silk' || opts.pattern === 'tyvek';
   return new THREE.MeshPhysicalMaterial({
     map: pair.map,
     ...(pair.normalMap ? { normalMap: pair.normalMap } : {}),
+    ...(pair.roughnessMap ? { roughnessMap: pair.roughnessMap } : {}),
+    ...(pair.aoMap ? { aoMap: pair.aoMap, aoMapIntensity: 0.72 } : {}),
     normalScale: new THREE.Vector2(0.55, 0.55),
     color: 0xffffff,
-    roughness: opts.roughness ?? (isGlossy ? 0.52 : 0.86),
+    roughness: pair.roughnessMap ? 1.0 : baseRough,
     metalness: opts.pattern === 'baroque_silk' ? 0.12 : 0.02,
     sheen: opts.sheen ?? (isGlossy ? 0.25 : 0.55),
     sheenRoughness: 0.72,
@@ -422,9 +589,10 @@ export function createWoodPBRMaterial(opts: {
   const rx = opts.repeatX ?? 2;
   const ry = opts.repeatY ?? 2;
   const planks = opts.plankCount ?? 6;
-  const key = `wood_${opts.baseHex}_${opts.grainHex}_${planks}_${rx}_${ry}_${Boolean(opts.weathered)}_${size}_${budget.useNormalMaps}`;
+  const baseRough = opts.roughness ?? (opts.weathered ? 0.88 : 0.72);
+  const key = `wood_${opts.baseHex}_${opts.grainHex}_${planks}_${rx}_${ry}_${Boolean(opts.weathered)}_${size}_${budget.useNormalMaps}_${budget.useRoughnessMaps}_${budget.useAoMaps}`;
 
-  const pair = getOrBuildCachedPair(key, () => {
+  const pair = getOrBuildCachedPBRSet(key, () => {
     const rand = seededRand(opts.baseHex.charCodeAt(1) * 97 + planks * 13);
     const c = document.createElement('canvas');
     c.width = size;
@@ -494,15 +662,26 @@ export function createWoodPBRMaterial(opts: {
     map.repeat.set(rx, ry);
     map.anisotropy = budget.anisotropy;
     const normalMap = budget.useNormalMaps ? heightCanvasToNormalTexture(h, 2.4, rx, ry) : null;
-    return { map, normalMap };
+    const roughnessMap = budget.useRoughnessMaps
+      ? heightCanvasToRoughnessTexture(h, {
+          minRough: Math.max(0.42, baseRough - 0.16),
+          maxRough: Math.min(0.95, baseRough + 0.14),
+          repeatX: rx,
+          repeatY: ry,
+        })
+      : null;
+    const aoMap = budget.useAoMaps ? heightCanvasToAoTexture(h, { minAo: 0.52, repeatX: rx, repeatY: ry }) : null;
+    return { map, normalMap, roughnessMap, aoMap };
   });
 
   return new THREE.MeshStandardMaterial({
     map: pair.map,
     ...(pair.normalMap ? { normalMap: pair.normalMap } : {}),
+    ...(pair.roughnessMap ? { roughnessMap: pair.roughnessMap } : {}),
+    ...(pair.aoMap ? { aoMap: pair.aoMap, aoMapIntensity: 0.82 } : {}),
     normalScale: new THREE.Vector2(0.75, 0.75),
     color: 0xffffff,
-    roughness: opts.roughness ?? (opts.weathered ? 0.88 : 0.72),
+    roughness: pair.roughnessMap ? 1.0 : baseRough,
     metalness: 0.04,
   });
 }
@@ -519,9 +698,10 @@ export function createCorrugatedMetalPBRMaterial(opts: {
   const size = budget.texSize;
   const rx = opts.repeatX ?? 3;
   const ry = opts.repeatY ?? 1;
-  const key = `corr_${opts.baseHex}_${opts.rustHex}_${rx}_${ry}_${size}_${budget.useNormalMaps}`;
+  const baseRough = opts.roughness ?? 0.68;
+  const key = `corr_${opts.baseHex}_${opts.rustHex}_${rx}_${ry}_${size}_${budget.useNormalMaps}_${budget.useRoughnessMaps}_${budget.useAoMaps}`;
 
-  const pair = getOrBuildCachedPair(key, () => {
+  const pair = getOrBuildCachedPBRSet(key, () => {
     const rand = seededRand(opts.baseHex.charCodeAt(2) * 31 + 7);
     const c = document.createElement('canvas');
     c.width = size;
@@ -572,15 +752,21 @@ export function createCorrugatedMetalPBRMaterial(opts: {
     map.repeat.set(rx, ry);
     map.anisotropy = budget.anisotropy;
     const normalMap = budget.useNormalMaps ? heightCanvasToNormalTexture(h, 3.4, rx, ry) : null;
-    return { map, normalMap };
+    const roughnessMap = budget.useRoughnessMaps
+      ? heightCanvasToRoughnessTexture(h, { minRough: 0.36, maxRough: 0.88, repeatX: rx, repeatY: ry })
+      : null;
+    const aoMap = budget.useAoMaps ? heightCanvasToAoTexture(h, { minAo: 0.48, repeatX: rx, repeatY: ry }) : null;
+    return { map, normalMap, roughnessMap, aoMap };
   });
 
   return new THREE.MeshStandardMaterial({
     map: pair.map,
     ...(pair.normalMap ? { normalMap: pair.normalMap } : {}),
+    ...(pair.roughnessMap ? { roughnessMap: pair.roughnessMap } : {}),
+    ...(pair.aoMap ? { aoMap: pair.aoMap, aoMapIntensity: 0.84 } : {}),
     normalScale: new THREE.Vector2(1.0, 1.0),
     color: 0xffffff,
-    roughness: opts.roughness ?? 0.68,
+    roughness: pair.roughnessMap ? 1.0 : baseRough,
     metalness: opts.metalness ?? 0.56,
   });
 }
@@ -597,9 +783,9 @@ export function createRivetedHullPBRMaterial(opts: {
   const ry = opts.repeatY ?? 2;
   const creamHex = opts.creamHex ?? '#E4D9C2';
   const dustHex = opts.dustHex ?? 'rgba(170, 118, 72, 0.22)';
-  const key = `hull_${creamHex}_${dustHex}_${rx}_${ry}_${size}_${budget.useNormalMaps}`;
+  const key = `hull_${creamHex}_${dustHex}_${rx}_${ry}_${size}_${budget.useNormalMaps}_${budget.useRoughnessMaps}_${budget.useAoMaps}`;
 
-  const pair = getOrBuildCachedPair(key, () => {
+  const pair = getOrBuildCachedPBRSet(key, () => {
     const c = document.createElement('canvas');
     c.width = size;
     c.height = size;
@@ -650,15 +836,27 @@ export function createRivetedHullPBRMaterial(opts: {
     map.repeat.set(rx, ry);
     map.anisotropy = budget.anisotropy;
     const normalMap = budget.useNormalMaps ? heightCanvasToNormalTexture(h, 2.0, rx, ry) : null;
-    return { map, normalMap };
+    const roughnessMap = budget.useRoughnessMaps
+      ? heightCanvasToRoughnessTexture(h, {
+          minRough: 0.34,
+          maxRough: 0.62,
+          repeatX: rx,
+          repeatY: ry,
+          wearStyle: 'lower_dust',
+        })
+      : null;
+    const aoMap = budget.useAoMaps ? heightCanvasToAoTexture(h, { minAo: 0.56, repeatX: rx, repeatY: ry }) : null;
+    return { map, normalMap, roughnessMap, aoMap };
   });
 
   return new THREE.MeshStandardMaterial({
     map: pair.map,
     ...(pair.normalMap ? { normalMap: pair.normalMap } : {}),
+    ...(pair.roughnessMap ? { roughnessMap: pair.roughnessMap } : {}),
+    ...(pair.aoMap ? { aoMap: pair.aoMap, aoMapIntensity: 0.78 } : {}),
     normalScale: new THREE.Vector2(0.55, 0.55),
     color: 0xffffff,
-    roughness: 0.48,
+    roughness: pair.roughnessMap ? 1.0 : 0.48,
     metalness: 0.22,
   });
 }
@@ -666,9 +864,9 @@ export function createRivetedHullPBRMaterial(opts: {
 export function createLinoleumPBRMaterial(): THREE.MeshStandardMaterial {
   const budget = getProceduralDetailBudget();
   const size = budget.texSize;
-  const key = `linoleum_${size}_${budget.useNormalMaps}`;
+  const key = `linoleum_${size}_${budget.useNormalMaps}_${budget.useRoughnessMaps}_${budget.useAoMaps}`;
 
-  const pair = getOrBuildCachedPair(key, () => {
+  const pair = getOrBuildCachedPBRSet(key, () => {
     const rand = seededRand(1986);
     const c = document.createElement('canvas');
     c.width = size;
@@ -713,15 +911,27 @@ export function createLinoleumPBRMaterial(): THREE.MeshStandardMaterial {
     map.repeat.set(3, 6);
     map.anisotropy = budget.anisotropy;
     const normalMap = budget.useNormalMaps ? heightCanvasToNormalTexture(h, 1.8, 3, 6) : null;
-    return { map, normalMap };
+    const roughnessMap = budget.useRoughnessMaps
+      ? heightCanvasToRoughnessTexture(h, {
+          minRough: 0.44,
+          maxRough: 0.86,
+          repeatX: 3,
+          repeatY: 6,
+          wearStyle: 'worn_aisle',
+        })
+      : null;
+    const aoMap = budget.useAoMaps ? heightCanvasToAoTexture(h, { minAo: 0.5, repeatX: 3, repeatY: 6 }) : null;
+    return { map, normalMap, roughnessMap, aoMap };
   });
 
   return new THREE.MeshStandardMaterial({
     map: pair.map,
     ...(pair.normalMap ? { normalMap: pair.normalMap } : {}),
+    ...(pair.roughnessMap ? { roughnessMap: pair.roughnessMap } : {}),
+    ...(pair.aoMap ? { aoMap: pair.aoMap, aoMapIntensity: 0.82 } : {}),
     normalScale: new THREE.Vector2(0.5, 0.5),
     color: 0xffffff,
-    roughness: 0.78,
+    roughness: pair.roughnessMap ? 1.0 : 0.78,
     metalness: 0.04,
   });
 }
@@ -735,9 +945,9 @@ export function createSandstonePBRMaterial(opts?: {
   const size = budget.texSize;
   const rx = opts?.repeatX ?? 2;
   const ry = opts?.repeatY ?? 2;
-  const key = `sandstone_${opts?.baseHex ?? 'std'}_${rx}_${ry}_${size}_${budget.useNormalMaps}`;
+  const key = `sandstone_${opts?.baseHex ?? 'std'}_${rx}_${ry}_${size}_${budget.useNormalMaps}_${budget.useRoughnessMaps}_${budget.useAoMaps}`;
 
-  const pair = getOrBuildCachedPair(key, () => {
+  const pair = getOrBuildCachedPBRSet(key, () => {
     const rand = seededRand(505);
     const c = document.createElement('canvas');
     c.width = size;
@@ -780,15 +990,21 @@ export function createSandstonePBRMaterial(opts?: {
     map.repeat.set(rx, ry);
     map.anisotropy = budget.anisotropy;
     const normalMap = budget.useNormalMaps ? heightCanvasToNormalTexture(h, 2.8, rx, ry) : null;
-    return { map, normalMap };
+    const roughnessMap = budget.useRoughnessMaps
+      ? heightCanvasToRoughnessTexture(h, { minRough: 0.82, maxRough: 0.96, repeatX: rx, repeatY: ry })
+      : null;
+    const aoMap = budget.useAoMaps ? heightCanvasToAoTexture(h, { minAo: 0.54, repeatX: rx, repeatY: ry }) : null;
+    return { map, normalMap, roughnessMap, aoMap };
   });
 
   return new THREE.MeshStandardMaterial({
     map: pair.map,
     ...(pair.normalMap ? { normalMap: pair.normalMap } : {}),
+    ...(pair.roughnessMap ? { roughnessMap: pair.roughnessMap } : {}),
+    ...(pair.aoMap ? { aoMap: pair.aoMap, aoMapIntensity: 0.8 } : {}),
     normalScale: new THREE.Vector2(0.95, 0.95),
     color: 0xffffff,
-    roughness: 0.92,
+    roughness: pair.roughnessMap ? 1.0 : 0.92,
     metalness: 0.03,
   });
 }
@@ -802,9 +1018,9 @@ export function createDesertGroundPBRMaterial(opts: {
   const budget = getProceduralDetailBudget();
   const size = budget.texSize;
   const rep = opts.repeat ?? 16;
-  const key = `ground_${opts.baseHex}_${opts.grainHex}_${opts.pebbleHex}_${rep}_${size}_${budget.useNormalMaps}`;
+  const key = `ground_${opts.baseHex}_${opts.grainHex}_${opts.pebbleHex}_${rep}_${size}_${budget.useNormalMaps}_${budget.useRoughnessMaps}_${budget.useAoMaps}`;
 
-  const pair = getOrBuildCachedPair(key, () => {
+  const pair = getOrBuildCachedPBRSet(key, () => {
     const rand = seededRand(991);
     const c = document.createElement('canvas');
     c.width = size;
@@ -862,15 +1078,21 @@ export function createDesertGroundPBRMaterial(opts: {
     map.repeat.set(rep, rep);
     map.anisotropy = budget.anisotropy;
     const normalMap = budget.useNormalMaps ? heightCanvasToNormalTexture(h, 2.2, rep, rep) : null;
-    return { map, normalMap };
+    const roughnessMap = budget.useRoughnessMaps
+      ? heightCanvasToRoughnessTexture(h, { minRough: 0.84, maxRough: 0.97, repeatX: rep, repeatY: rep })
+      : null;
+    const aoMap = budget.useAoMaps ? heightCanvasToAoTexture(h, { minAo: 0.64, repeatX: rep, repeatY: rep }) : null;
+    return { map, normalMap, roughnessMap, aoMap };
   });
 
   return new THREE.MeshStandardMaterial({
     map: pair.map,
     ...(pair.normalMap ? { normalMap: pair.normalMap } : {}),
+    ...(pair.roughnessMap ? { roughnessMap: pair.roughnessMap } : {}),
+    ...(pair.aoMap ? { aoMap: pair.aoMap, aoMapIntensity: 0.7 } : {}),
     normalScale: new THREE.Vector2(0.7, 0.7),
     color: 0xffffff,
-    roughness: 0.94,
+    roughness: pair.roughnessMap ? 1.0 : 0.94,
     metalness: 0.03,
   });
 }
@@ -885,9 +1107,9 @@ export function createAsphaltPBRMaterial(opts?: {
   const rep = opts?.repeat ?? 14;
   const baseHex = opts?.baseHex ?? '#3A3E44';
   const cracked = opts?.cracked ?? true;
-  const key = `asphalt_${baseHex}_${cracked}_${rep}_${size}_${budget.useNormalMaps}`;
+  const key = `asphalt_${baseHex}_${cracked}_${rep}_${size}_${budget.useNormalMaps}_${budget.useRoughnessMaps}_${budget.useAoMaps}`;
 
-  const pair = getOrBuildCachedPair(key, () => {
+  const pair = getOrBuildCachedPBRSet(key, () => {
     const rand = seededRand(404);
     const c = document.createElement('canvas');
     c.width = size;
@@ -943,15 +1165,28 @@ export function createAsphaltPBRMaterial(opts?: {
     map.repeat.set(rep, rep);
     map.anisotropy = budget.anisotropy;
     const normalMap = budget.useNormalMaps ? heightCanvasToNormalTexture(h, 2.0, rep, rep) : null;
-    return { map, normalMap };
+    const roughnessMap = budget.useRoughnessMaps
+      ? heightCanvasToRoughnessTexture(h, {
+          minRough: 0.74,
+          maxRough: 0.95,
+          repeatX: rep,
+          repeatY: rep,
+          wearStyle: 'asphalt_oil',
+          seed: 409,
+        })
+      : null;
+    const aoMap = budget.useAoMaps ? heightCanvasToAoTexture(h, { minAo: 0.56, repeatX: rep, repeatY: rep }) : null;
+    return { map, normalMap, roughnessMap, aoMap };
   });
 
   return new THREE.MeshStandardMaterial({
     map: pair.map,
     ...(pair.normalMap ? { normalMap: pair.normalMap } : {}),
+    ...(pair.roughnessMap ? { roughnessMap: pair.roughnessMap } : {}),
+    ...(pair.aoMap ? { aoMap: pair.aoMap, aoMapIntensity: 0.76 } : {}),
     normalScale: new THREE.Vector2(0.65, 0.65),
     color: 0xffffff,
-    roughness: 0.91,
+    roughness: pair.roughnessMap ? 1.0 : 0.91,
     metalness: 0.04,
   });
 }
@@ -966,9 +1201,9 @@ export function createAdobeStuccoPBRMaterial(opts?: {
   const rx = opts?.repeatX ?? 3;
   const ry = opts?.repeatY ?? 2;
   const baseHex = opts?.baseHex ?? '#C99771';
-  const key = `adobe_${baseHex}_${rx}_${ry}_${size}_${budget.useNormalMaps}`;
+  const key = `adobe_${baseHex}_${rx}_${ry}_${size}_${budget.useNormalMaps}_${budget.useRoughnessMaps}_${budget.useAoMaps}`;
 
-  const pair = getOrBuildCachedPair(key, () => {
+  const pair = getOrBuildCachedPBRSet(key, () => {
     const rand = seededRand(712);
     const c = document.createElement('canvas');
     c.width = size;
@@ -1005,15 +1240,21 @@ export function createAdobeStuccoPBRMaterial(opts?: {
     map.repeat.set(rx, ry);
     map.anisotropy = budget.anisotropy;
     const normalMap = budget.useNormalMaps ? heightCanvasToNormalTexture(h, 1.9, rx, ry) : null;
-    return { map, normalMap };
+    const roughnessMap = budget.useRoughnessMaps
+      ? heightCanvasToRoughnessTexture(h, { minRough: 0.82, maxRough: 0.95, repeatX: rx, repeatY: ry })
+      : null;
+    const aoMap = budget.useAoMaps ? heightCanvasToAoTexture(h, { minAo: 0.65, repeatX: rx, repeatY: ry }) : null;
+    return { map, normalMap, roughnessMap, aoMap };
   });
 
   return new THREE.MeshStandardMaterial({
     map: pair.map,
     ...(pair.normalMap ? { normalMap: pair.normalMap } : {}),
+    ...(pair.roughnessMap ? { roughnessMap: pair.roughnessMap } : {}),
+    ...(pair.aoMap ? { aoMap: pair.aoMap, aoMapIntensity: 0.72 } : {}),
     normalScale: new THREE.Vector2(0.65, 0.65),
     color: 0xffffff,
-    roughness: 0.9,
+    roughness: pair.roughnessMap ? 1.0 : 0.9,
     metalness: 0.02,
   });
 }
@@ -1029,9 +1270,10 @@ export function createBrushedSteelPBRMaterial(opts?: {
   const size = Math.min(budget.texSize, 256);
   const rx = opts?.repeatX ?? 2;
   const ry = opts?.repeatY ?? 2;
-  const key = `steel_${rx}_${ry}_${size}_${budget.useNormalMaps}`;
+  const baseRough = opts?.roughness ?? 0.32;
+  const key = `steel_${rx}_${ry}_${Math.round(baseRough * 100)}_${size}_${budget.useNormalMaps}_${budget.useRoughnessMaps}_${budget.useAoMaps}`;
 
-  const pair = getOrBuildCachedPair(key, () => {
+  const pair = getOrBuildCachedPBRSet(key, () => {
     const rand = seededRand(314);
     const c = document.createElement('canvas');
     c.width = size;
@@ -1062,15 +1304,28 @@ export function createBrushedSteelPBRMaterial(opts?: {
     map.repeat.set(rx, ry);
     map.anisotropy = budget.anisotropy;
     const normalMap = budget.useNormalMaps ? heightCanvasToNormalTexture(h, 1.4, rx, ry) : null;
-    return { map, normalMap };
+    const roughnessMap = budget.useRoughnessMaps
+      ? heightCanvasToRoughnessTexture(h, {
+          minRough: Math.max(0.14, baseRough - 0.1),
+          maxRough: Math.min(0.68, baseRough + 0.14),
+          repeatX: rx,
+          repeatY: ry,
+          wearStyle: 'steel_smudge',
+          seed: 317,
+        })
+      : null;
+    const aoMap = budget.useAoMaps ? heightCanvasToAoTexture(h, { minAo: 0.72, repeatX: rx, repeatY: ry }) : null;
+    return { map, normalMap, roughnessMap, aoMap };
   });
 
   return new THREE.MeshStandardMaterial({
     map: pair.map,
     ...(pair.normalMap ? { normalMap: pair.normalMap } : {}),
+    ...(pair.roughnessMap ? { roughnessMap: pair.roughnessMap } : {}),
+    ...(pair.aoMap ? { aoMap: pair.aoMap, aoMapIntensity: 0.6 } : {}),
     normalScale: new THREE.Vector2(0.35, 0.35),
     color: opts?.color ?? 0xffffff,
-    roughness: opts?.roughness ?? 0.32,
+    roughness: pair.roughnessMap ? 1.0 : baseRough,
     metalness: opts?.metalness ?? 0.78,
   });
 }
@@ -1085,9 +1340,9 @@ export function createTerracottaRoofPBRMaterial(opts?: {
   const rx = opts?.repeatX ?? 4;
   const ry = opts?.repeatY ?? 2;
   const baseHex = opts?.baseHex ?? '#A8482B';
-  const key = `terracotta_${baseHex}_${rx}_${ry}_${size}_${budget.useNormalMaps}`;
+  const key = `terracotta_${baseHex}_${rx}_${ry}_${size}_${budget.useNormalMaps}_${budget.useRoughnessMaps}_${budget.useAoMaps}`;
 
-  const pair = getOrBuildCachedPair(key, () => {
+  const pair = getOrBuildCachedPBRSet(key, () => {
     const rand = seededRand(812);
     const c = document.createElement('canvas');
     c.width = size;
@@ -1150,15 +1405,21 @@ export function createTerracottaRoofPBRMaterial(opts?: {
     map.repeat.set(rx, ry);
     map.anisotropy = budget.anisotropy;
     const normalMap = budget.useNormalMaps ? heightCanvasToNormalTexture(h, 3.2, rx, ry) : null;
-    return { map, normalMap };
+    const roughnessMap = budget.useRoughnessMaps
+      ? heightCanvasToRoughnessTexture(h, { minRough: 0.74, maxRough: 0.94, repeatX: rx, repeatY: ry })
+      : null;
+    const aoMap = budget.useAoMaps ? heightCanvasToAoTexture(h, { minAo: 0.46, repeatX: rx, repeatY: ry }) : null;
+    return { map, normalMap, roughnessMap, aoMap };
   });
 
   return new THREE.MeshStandardMaterial({
     map: pair.map,
     ...(pair.normalMap ? { normalMap: pair.normalMap } : {}),
+    ...(pair.roughnessMap ? { roughnessMap: pair.roughnessMap } : {}),
+    ...(pair.aoMap ? { aoMap: pair.aoMap, aoMapIntensity: 0.85 } : {}),
     normalScale: new THREE.Vector2(1.05, 1.05),
     color: 0xffffff,
-    roughness: 0.86,
+    roughness: pair.roughnessMap ? 1.0 : 0.86,
     metalness: 0.04,
   });
 }
@@ -1176,9 +1437,10 @@ export function createConcretePBRMaterial(opts?: {
   const ry = opts?.repeatY ?? 2;
   const baseHex = opts?.baseHex ?? '#A8A69E';
   const panels = opts?.panels ?? true;
-  const key = `concrete_${baseHex}_${panels}_${rx}_${ry}_${size}_${budget.useNormalMaps}`;
+  const baseRough = opts?.roughness ?? 0.9;
+  const key = `concrete_${baseHex}_${panels}_${rx}_${ry}_${size}_${budget.useNormalMaps}_${budget.useRoughnessMaps}_${budget.useAoMaps}`;
 
-  const pair = getOrBuildCachedPair(key, () => {
+  const pair = getOrBuildCachedPBRSet(key, () => {
     const rand = seededRand(614);
     const c = document.createElement('canvas');
     c.width = size;
@@ -1261,15 +1523,21 @@ export function createConcretePBRMaterial(opts?: {
     map.repeat.set(rx, ry);
     map.anisotropy = budget.anisotropy;
     const normalMap = budget.useNormalMaps ? heightCanvasToNormalTexture(h, 2.1, rx, ry) : null;
-    return { map, normalMap };
+    const roughnessMap = budget.useRoughnessMaps
+      ? heightCanvasToRoughnessTexture(h, { minRough: 0.76, maxRough: 0.96, repeatX: rx, repeatY: ry })
+      : null;
+    const aoMap = budget.useAoMaps ? heightCanvasToAoTexture(h, { minAo: 0.54, repeatX: rx, repeatY: ry }) : null;
+    return { map, normalMap, roughnessMap, aoMap };
   });
 
   return new THREE.MeshStandardMaterial({
     map: pair.map,
     ...(pair.normalMap ? { normalMap: pair.normalMap } : {}),
+    ...(pair.roughnessMap ? { roughnessMap: pair.roughnessMap } : {}),
+    ...(pair.aoMap ? { aoMap: pair.aoMap, aoMapIntensity: 0.8 } : {}),
     normalScale: new THREE.Vector2(0.7, 0.7),
     color: 0xffffff,
-    roughness: opts?.roughness ?? 0.9,
+    roughness: pair.roughnessMap ? 1.0 : baseRough,
     metalness: 0.04,
   });
 }
@@ -1284,7 +1552,7 @@ export function createChainLinkPBRMaterial(opts?: {
   const ry = opts?.repeatY ?? 2;
   const key = `chainlink_${rx}_${ry}_${size}`;
 
-  const pair = getOrBuildCachedPair(key, () => {
+  const pair = getOrBuildCachedPBRSet(key, () => {
     const c = document.createElement('canvas');
     c.width = size;
     c.height = size;
@@ -1330,7 +1598,7 @@ export function createChainLinkPBRMaterial(opts?: {
     map.wrapT = THREE.RepeatWrapping;
     map.repeat.set(rx, ry);
     map.anisotropy = budget.anisotropy;
-    return { map, normalMap: null };
+    return { map, normalMap: null, roughnessMap: null, aoMap: null };
   });
 
   return new THREE.MeshStandardMaterial({
@@ -1353,9 +1621,9 @@ export function createWeatheredAutoPaintPBRMaterial(opts?: {
   const baseHex = opts?.baseHex ?? '#7C4B38';
   const rustHex = opts?.rustHex ?? '#5C2C16';
   const rep = opts?.repeat ?? 2;
-  const key = `rustauto_${baseHex}_${rustHex}_${rep}_${size}_${budget.useNormalMaps}`;
+  const key = `rustauto_${baseHex}_${rustHex}_${rep}_${size}_${budget.useNormalMaps}_${budget.useRoughnessMaps}_${budget.useAoMaps}`;
 
-  const pair = getOrBuildCachedPair(key, () => {
+  const pair = getOrBuildCachedPBRSet(key, () => {
     const rand = seededRand(baseHex.charCodeAt(1) * 53 + 19);
     const c = document.createElement('canvas');
     c.width = size;
@@ -1420,15 +1688,21 @@ export function createWeatheredAutoPaintPBRMaterial(opts?: {
     map.repeat.set(rep, rep);
     map.anisotropy = budget.anisotropy;
     const normalMap = budget.useNormalMaps ? heightCanvasToNormalTexture(h, 2.6, rep, rep) : null;
-    return { map, normalMap };
+    const roughnessMap = budget.useRoughnessMaps
+      ? heightCanvasToRoughnessTexture(h, { minRough: 0.42, maxRough: 0.94, repeatX: rep, repeatY: rep })
+      : null;
+    const aoMap = budget.useAoMaps ? heightCanvasToAoTexture(h, { minAo: 0.56, repeatX: rep, repeatY: rep }) : null;
+    return { map, normalMap, roughnessMap, aoMap };
   });
 
   return new THREE.MeshStandardMaterial({
     map: pair.map,
     ...(pair.normalMap ? { normalMap: pair.normalMap } : {}),
+    ...(pair.roughnessMap ? { roughnessMap: pair.roughnessMap } : {}),
+    ...(pair.aoMap ? { aoMap: pair.aoMap, aoMapIntensity: 0.76 } : {}),
     normalScale: new THREE.Vector2(0.85, 0.85),
     color: 0xffffff,
-    roughness: 0.72,
+    roughness: pair.roughnessMap ? 1.0 : 0.72,
     metalness: 0.42,
   });
 }
@@ -1436,9 +1710,9 @@ export function createWeatheredAutoPaintPBRMaterial(opts?: {
 export function createSaguaroSkinPBRMaterial(): THREE.MeshStandardMaterial {
   const budget = getProceduralDetailBudget();
   const size = Math.min(budget.texSize, 256);
-  const key = `saguaro_skin_${size}_${budget.useNormalMaps}`;
+  const key = `saguaro_skin_${size}_${budget.useNormalMaps}_${budget.useRoughnessMaps}_${budget.useAoMaps}`;
 
-  const pair = getOrBuildCachedPair(key, () => {
+  const pair = getOrBuildCachedPBRSet(key, () => {
     const c = document.createElement('canvas');
     c.width = size;
     c.height = size;
@@ -1487,15 +1761,21 @@ export function createSaguaroSkinPBRMaterial(): THREE.MeshStandardMaterial {
     map.repeat.set(1, 2);
     map.anisotropy = budget.anisotropy;
     const normalMap = budget.useNormalMaps ? heightCanvasToNormalTexture(h, 3.0, 1, 2) : null;
-    return { map, normalMap };
+    const roughnessMap = budget.useRoughnessMaps
+      ? heightCanvasToRoughnessTexture(h, { minRough: 0.62, maxRough: 0.88, repeatX: 1, repeatY: 2 })
+      : null;
+    const aoMap = budget.useAoMaps ? heightCanvasToAoTexture(h, { minAo: 0.48, repeatX: 1, repeatY: 2 }) : null;
+    return { map, normalMap, roughnessMap, aoMap };
   });
 
   return new THREE.MeshStandardMaterial({
     map: pair.map,
     ...(pair.normalMap ? { normalMap: pair.normalMap } : {}),
+    ...(pair.roughnessMap ? { roughnessMap: pair.roughnessMap } : {}),
+    ...(pair.aoMap ? { aoMap: pair.aoMap, aoMapIntensity: 0.86 } : {}),
     normalScale: new THREE.Vector2(0.95, 0.95),
     color: 0xffffff,
-    roughness: 0.78,
+    roughness: pair.roughnessMap ? 1.0 : 0.78,
     metalness: 0.02,
   });
 }

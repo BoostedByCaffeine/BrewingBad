@@ -15,9 +15,10 @@ export class StreetRunners {
   private turfReward = 0;
   private nextSpawnTimer = 38;
 
-  private readonly startPos = new THREE.Vector3(3.25, 0, -2.8);
-  private readonly windowPos = new THREE.Vector3(2.95, 0, 0.28);
-  private readonly departPos = new THREE.Vector3(3.8, 0, 6.5);
+  // Dedicated Lane 4 (X=3.85) cleanly clears Lane 1 Customer (1.88), Lane 2 Hank (2.48), Sprout (2.55) & Lane 3 Jane + Moto (2.55..2.90)
+  private readonly startPos = new THREE.Vector3(3.95, 0, -3.4);
+  private readonly windowPos = new THREE.Vector3(3.78, 0, 0.22);
+  private readonly departPos = new THREE.Vector3(4.15, 0, 6.8);
 
   isActive(): boolean {
     return this.state === 'arriving' || this.state === 'waiting';

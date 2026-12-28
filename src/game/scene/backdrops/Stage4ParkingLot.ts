@@ -5,6 +5,8 @@ import {
   createConcretePBRMaterial,
 } from '../../core/ProceduralPBRFactory';
 import { BaseBackdrop, type HorizonPalette } from '../WorldComposer';
+import { createStageLotDecals } from '../DecalOverlayFactory';
+import { createWindSwayFloraMaterial } from '../../core/TSLMaterialEnhancers';
 import {
   createSeededRng,
   getEnvDetailTier,
@@ -80,36 +82,51 @@ export class Stage4ParkingLot extends BaseBackdrop {
     const paintWhiteMat = new THREE.MeshBasicMaterial({ color: 0xe2e8f0 });
     const paintYellowMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b });
 
-    // Striped parking stalls + chamfered concrete wheel stops across left & right aisles
+    // Striped parking stalls (closed bays strictly inside Z=[-16..15] clear of ±17.6 islands)
+    // + mirrored concrete wheel stops (omitted inside Row 1 Cart Corral bays at z=-7.5 & z=9.9)
     const lineGeo = new THREE.PlaneGeometry(4.4, 0.14);
     lineGeo.rotateX(-Math.PI / 2);
     const rowXs = [13.2, 18.4];
-    const rowZs = [-16, -12.6, -9.2, -5.8, 4.8, 8.2, 11.6, 15.0];
-    const lines = new THREE.InstancedMesh(lineGeo, paintWhiteMat, rowXs.length * rowZs.length);
+    const dividerZs = [-16.0, -12.6, -9.2, -5.8, -2.4, 4.8, 8.2, 11.6, 15.0];
+    const stallCenterZs = [-14.3, -10.9, -7.5, -4.1, 6.5, 9.9, 13.3];
+    const lines = new THREE.InstancedMesh(lineGeo, paintWhiteMat, rowXs.length * dividerZs.length);
+
+    const stopPlacements: [number, number][] = [];
+    for (const sz of stallCenterZs) {
+      // Row 1 (x=13.0 facing +X): wheel stop at x=14.85, skipped for Cart Corral slots (-7.5 & +9.9)
+      if (sz !== -7.5 && sz !== 9.9) {
+        stopPlacements.push([14.85, sz]);
+      }
+      // Row 2 (x=18.6 facing -X): mirrored wheel stop at x=16.75
+      stopPlacements.push([16.75, sz]);
+    }
     const wheelStopGeo = createConcreteWheelStopGeometry();
-    const stops = new THREE.InstancedMesh(wheelStopGeo, concreteMat, rowXs.length * rowZs.length);
+    const stops = new THREE.InstancedMesh(wheelStopGeo, concreteMat, stopPlacements.length);
+    stops.name = 'Stage4WheelStops';
     stops.receiveShadow = true;
 
     const dummy = new THREE.Object3D();
     let idx = 0;
     for (const rx of rowXs) {
-      for (const rz of rowZs) {
+      for (const rz of dividerZs) {
         dummy.position.set(rx, 0.015, rz);
         dummy.rotation.set(0, 0, 0);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
-        lines.setMatrixAt(idx, dummy.matrix);
-
-        dummy.position.set(rx + 1.55, 0, rz + 1.65);
-        dummy.rotation.set(0, Math.PI / 2, 0);
-        dummy.updateMatrix();
-        stops.setMatrixAt(idx, dummy.matrix);
-        idx++;
+        lines.setMatrixAt(idx++, dummy.matrix);
       }
     }
+    stopPlacements.forEach(([sx, sz], i) => {
+      dummy.position.set(sx, 0, sz);
+      dummy.rotation.set(0, Math.PI / 2, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      stops.setMatrixAt(i, dummy.matrix);
+    });
     lines.instanceMatrix.needsUpdate = true;
     stops.instanceMatrix.needsUpdate = true;
     this.group.add(lines, stops);
+    this.group.add(createStageLotDecals(4));
 
     // Pedestrian crosswalk zebra stripes leading into MEGAMART automatic doors
     const zebraGeo = new THREE.PlaneGeometry(2.6, 0.45);
@@ -136,10 +153,12 @@ export class Stage4ParkingLot extends BaseBackdrop {
       [15.8, -17.6],
       [15.8, 17.6],
     ];
-    const yuccaMat = new THREE.MeshStandardMaterial({ color: 0x3f633a, roughness: 0.85 });
+    const yuccaMat = createWindSwayFloraMaterial({ color: 0x3f633a, roughness: 0.85, swayAmp: 0.035, swayFreq: 1.5, heightScale: 0.9 });
     const yuccaGeo = createYuccaRosetteGeometry(detail);
-    for (const [ix, iz] of islandCoords) {
+    for (let ii = 0; ii < islandCoords.length; ii++) {
+      const [ix, iz] = islandCoords[ii];
       const island = new THREE.Mesh(new THREE.BoxGeometry(8.2, 0.22, 2.2), concreteMat);
+      island.name = `Stage4Island_${ii}`;
       island.position.set(ix, 0.11, iz);
       island.receiveShadow = true;
       this.group.add(island);
@@ -165,11 +184,12 @@ export class Stage4ParkingLot extends BaseBackdrop {
     this.buildMegaMartSuperstore(detail);
     this.buildWireframeCartsAndCorrals(detail, clutterScale);
 
-    // Double-headed LED Parking Lot Light Masts
+    // Double-headed LED Parking Lot Light Masts (framing crosswalk cleanly without blocking RV-to-MegaMart sightline)
     const mastCoords: [number, number][] = [
       [15.8, -17.6],
       [15.8, 17.6],
-      [15.8, 0.0],
+      [15.8, -2.4],
+      [15.8, 4.8],
       [-12.0, -14.0],
       [-12.0, 14.0],
     ];
@@ -376,13 +396,16 @@ export class Stage4ParkingLot extends BaseBackdrop {
   }
 
   private buildWireframeCartsAndCorrals(detail: 'low' | 'medium' | 'high', clutterScale: number): void {
-    // 1. Two Curved Steel-Pipe Shopping Cart Corrals flanking the main parking aisle
+    // 1. Two Curved Steel-Pipe Shopping Cart Corrals occupying dedicated Row 1 bays (-7.5 & +9.9),
+    //    backed against the center x=15.8 bay line with open mouths facing -X drive aisle
     const corralCoords: [number, number, number][] = [
-      [15.8, -7.5, Math.PI / 2],
-      [15.8, 9.8, Math.PI / 2],
+      [13.2, -7.5, -Math.PI / 2],
+      [13.2, 9.9, -Math.PI / 2],
     ];
-    for (const [cx, cz, ry] of corralCoords) {
+    for (let ci = 0; ci < corralCoords.length; ci++) {
+      const [cx, cz, ry] = corralCoords[ci];
       const corral = createCartCorralGroup(detail);
+      corral.name = `Stage4CartCorral_${ci}`;
       corral.position.set(cx, 0, cz);
       corral.rotation.y = ry;
       this.group.add(corral);
@@ -395,30 +418,32 @@ export class Stage4ParkingLot extends BaseBackdrop {
     const casterMat = new THREE.MeshStandardMaterial({ color: 0x1a1d20, roughness: 0.88 });
 
     const cartSpots: [number, number, number][] = [
-      // Nested row inside Corral 1
-      [14.2, -7.85, Math.PI / 2],
-      [14.62, -7.85, Math.PI / 2],
-      [15.04, -7.85, Math.PI / 2],
-      [15.46, -7.85, Math.PI / 2],
-      [14.5, -7.15, Math.PI / 2],
-      [14.92, -7.15, Math.PI / 2],
-      // Nested row inside Corral 2
-      [14.2, 9.45, Math.PI / 2],
-      [14.62, 9.45, Math.PI / 2],
-      [15.04, 9.45, Math.PI / 2],
-      [14.6, 10.15, Math.PI / 2],
-      [15.02, 10.15, Math.PI / 2],
-      // Storefront vestibule ready row + 2 stray parking lot carts
-      [23.6, -4.8, -Math.PI / 2],
-      [23.6, -5.22, -Math.PI / 2],
-      [23.6, 4.8, -Math.PI / 2],
-      [23.6, 5.22, -Math.PI / 2],
-      [12.2, 16.4, 0.65],
-      [11.4, -15.6, -1.1],
+      // Nested rows cleanly inside Row 1 Corral 1 (x=[10.9..15.5], z=[-8.55..-6.45])
+      [14.7, -7.85, -Math.PI / 2],
+      [14.28, -7.85, -Math.PI / 2],
+      [13.86, -7.85, -Math.PI / 2],
+      [13.44, -7.85, -Math.PI / 2],
+      [14.55, -7.15, -Math.PI / 2],
+      [14.13, -7.15, -Math.PI / 2],
+      // Nested rows cleanly inside Row 1 Corral 2 (x=[10.9..15.5], z=[8.85..10.95])
+      [14.7, 9.55, -Math.PI / 2],
+      [14.28, 9.55, -Math.PI / 2],
+      [13.86, 9.55, -Math.PI / 2],
+      [14.55, 10.25, -Math.PI / 2],
+      [14.13, 10.25, -Math.PI / 2],
+      // Storefront vestibule ready pairs nested end-to-end along X (clear of x=23.25 bollards & z=±2.8/±6.8 columns!)
+      [24.12, -4.8, -Math.PI / 2],
+      [24.56, -4.8, -Math.PI / 2],
+      [24.12, 4.8, -Math.PI / 2],
+      [24.56, 4.8, -Math.PI / 2],
+      // 2 stray parking lot carts clear of islands & stalls
+      [10.2, 16.6, 0.65],
+      [10.0, -15.8, -1.1],
     ];
     const activeCarts = cartSpots.slice(0, Math.max(8, Math.round(cartSpots.length * clutterScale)));
 
     const frames = new THREE.InstancedMesh(cartBundle.frameGeo, chromeMat, activeCarts.length);
+    frames.name = 'Stage4ShoppingCarts';
     const accents = new THREE.InstancedMesh(cartBundle.accentGeo, redHandleMat, activeCarts.length);
     const wheels = new THREE.InstancedMesh(cartBundle.wheelGeo, casterMat, activeCarts.length);
     frames.castShadow = detail === 'high';
@@ -460,20 +485,21 @@ export class Stage4ParkingLot extends BaseBackdrop {
 
     const suvSpots: [number, number, number][] = [
       [13.0, -14.3, Math.PI / 2],
-      [13.0, -10.9, -Math.PI / 2],
+      [13.0, -10.9, Math.PI / 2],
       [18.6, -14.3, -Math.PI / 2],
-      [18.6, -4.1, Math.PI / 2],
+      [18.6, -4.1, -Math.PI / 2],
       [13.0, 6.5, Math.PI / 2],
       [18.6, 6.5, -Math.PI / 2],
-      [18.6, 13.3, Math.PI / 2],
+      [18.6, 13.3, -Math.PI / 2],
       [-14.5, -10.2, 0.15],
       [-15.2, 8.6, Math.PI - 0.12],
     ];
     const sedanSpots: [number, number, number][] = [
-      [18.6, -10.9, Math.PI / 2],
-      [13.0, 13.3, -Math.PI / 2],
-      [18.6, 16.6, -Math.PI / 2],
+      [18.6, -10.9, -Math.PI / 2],
+      [13.0, 13.3, Math.PI / 2],
+      [18.6, 9.9, -Math.PI / 2],
       [13.0, -4.1, Math.PI / 2],
+      [18.6, -7.5, -Math.PI / 2],
       [-12.6, -16.8, -Math.PI / 2],
       [-13.4, 16.4, Math.PI / 2],
     ];
@@ -488,11 +514,13 @@ export class Stage4ParkingLot extends BaseBackdrop {
     ];
 
     const mountBatch = (
+      batchName: string,
       bundle: ReturnType<typeof createSculptedSUVGeometryBundle>,
       spots: [number, number, number][]
     ) => {
       const active = spots.slice(0, Math.max(3, Math.round(spots.length * clutterScale)));
       const bodies = new THREE.InstancedMesh(bundle.bodyGeo, paintMat, active.length);
+      bodies.name = batchName;
       const glasses = new THREE.InstancedMesh(bundle.glassGeo, glassMat, active.length);
       const tires = new THREE.InstancedMesh(bundle.tireGeo, tireMat, active.length);
       const trims = new THREE.InstancedMesh(bundle.trimGeo, chromeMat, active.length);
@@ -521,8 +549,8 @@ export class Stage4ParkingLot extends BaseBackdrop {
       bundle.taillightGeo.dispose();
     };
 
-    mountBatch(suvBundle, suvSpots);
-    mountBatch(sedanBundle, sedanSpots);
+    mountBatch('Stage4ParkedSUVs', suvBundle, suvSpots);
+    mountBatch('Stage4ParkedSedans', sedanBundle, sedanSpots);
   }
 
   private buildNightHighwayTraffic(): void {

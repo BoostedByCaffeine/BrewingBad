@@ -10,6 +10,8 @@ import {
   createWoodPBRMaterial,
 } from '../../core/ProceduralPBRFactory';
 import { BaseBackdrop, type HorizonPalette } from '../WorldComposer';
+import { createStageLotDecals } from '../DecalOverlayFactory';
+import { createSubsurfacePhysicalMaterial, createWindSwayFloraMaterial } from '../../core/TSLMaterialEnhancers';
 import {
   createSeededRng,
   getEnvDetailTier,
@@ -270,8 +272,8 @@ export class Stage1Desert extends BaseBackdrop {
       const dist = 11.5 + rand() * 44;
       const bx = Math.cos(ang) * dist;
       const bz = Math.sin(ang) * dist;
-      // Keep highway & RV/Krazy apron unobstructed
-      if (Math.abs(bx - 34) < 6.2 || (bx > -4 && bx < 12 && bz > -6.5 && bz < 5.5)) {
+      // Keep highway, mileage sign & RV/Krazy Cake apron unobstructed
+      if (Math.abs(bx - 34) < 6.2 || (bx > -5.5 && bx < 15.5 && bz > -7.5 && bz < 8.0)) {
         dummy.scale.set(0.001, 0.001, 0.001);
         dummy.position.set(0, -10, 0);
       } else {
@@ -291,8 +293,20 @@ export class Stage1Desert extends BaseBackdrop {
     bouldersB.instanceMatrix.needsUpdate = true;
     this.group.add(bouldersA, bouldersB);
 
-    // 3. Sculpted Ribbed Multi-Arm Saguaros (2 organic variants via InstancedMesh)
-    const saguaroMat = createSaguaroSkinPBRMaterial();
+    // 3. Sculpted Ribbed Multi-Arm Saguaros (with subtle organic backlit SSS on HIGH/ULTRA)
+    const baseSaguaroMat = createSaguaroSkinPBRMaterial();
+    const saguaroMat = createSubsurfacePhysicalMaterial({
+      map: baseSaguaroMat.map,
+      normalMap: baseSaguaroMat.normalMap,
+      normalScale: baseSaguaroMat.normalScale,
+      roughnessMap: baseSaguaroMat.roughnessMap,
+      aoMap: baseSaguaroMat.aoMap,
+      aoMapIntensity: 0.84,
+      roughness: 0.78,
+      sssTintHex: 0x6ea84f,
+      sssStrength: 0.18,
+    });
+    baseSaguaroMat.dispose();
     const sagGeoA = createSculptedSaguaroGeometry(0, detail);
     const sagGeoB = createSculptedSaguaroGeometry(1, detail);
     const sagCount = Math.max(12, Math.round(34 * clutterScale));
@@ -326,7 +340,7 @@ export class Stage1Desert extends BaseBackdrop {
         sz = Math.sin(ang) * dist;
         sc = 0.72 + rand() * 0.58;
         ry = rand() * Math.PI * 2;
-        if (Math.abs(sx - 34) < 6.4 || (sx > -5 && sx < 12 && sz > -7 && sz < 5.5)) {
+        if (Math.abs(sx - 34) < 6.4 || (sx > -5.5 && sx < 15.5 && sz > -7.5 && sz < 8.0)) {
           sc = 0.001;
           sx = 0;
           sz = -80;
@@ -346,9 +360,14 @@ export class Stage1Desert extends BaseBackdrop {
     sagB.instanceMatrix.needsUpdate = true;
     this.group.add(sagA, sagB);
 
-    // 4. Spiky Yucca/Agave Rosettes & Prickly Pear Clusters (replaces blob shrubs)
-    const yuccaMat = new THREE.MeshStandardMaterial({ color: 0x5c7a47, roughness: 0.84, metalness: 0.02 });
-    const pearMat = new THREE.MeshStandardMaterial({ color: 0x4b743e, roughness: 0.82, metalness: 0.02 });
+    // 4. Spiky Yucca/Agave Rosettes (with TSL desert wind sway) & Prickly Pear Clusters
+    const yuccaMat = createWindSwayFloraMaterial({ color: 0x5c7a47, roughness: 0.84, swayAmp: 0.04, swayFreq: 1.75, heightScale: 0.9 });
+    const pearMat = createSubsurfacePhysicalMaterial({
+      color: 0x4b743e,
+      roughness: 0.82,
+      sssTintHex: 0x6ea84f,
+      sssStrength: 0.16,
+    });
     const yuccaCount = Math.max(16, Math.round(44 * clutterScale));
     const pearCount = Math.max(12, Math.round(32 * clutterScale));
 
@@ -358,7 +377,7 @@ export class Stage1Desert extends BaseBackdrop {
       const dist = 9.5 + rand() * 44;
       const fx = Math.cos(ang) * dist;
       const fz = Math.sin(ang) * dist;
-      if (Math.abs(fx - 34) < 5.8 || (fx > -4 && fx < 11.5 && fz > -6 && fz < 4.5)) {
+      if (Math.abs(fx - 34) < 5.8 || (fx > -5.5 && fx < 15.5 && fz > -7.5 && fz < 8.0)) {
         dummy.scale.setScalar(0.001);
         dummy.position.set(0, -10, 0);
       } else {
@@ -379,7 +398,7 @@ export class Stage1Desert extends BaseBackdrop {
       const dist = 10 + rand() * 40;
       const fx = Math.cos(ang) * dist;
       const fz = Math.sin(ang) * dist;
-      if (Math.abs(fx - 34) < 5.8 || (fx > -4 && fx < 11.5 && fz > -6 && fz < 4.5)) {
+      if (Math.abs(fx - 34) < 5.8 || (fx > -5.5 && fx < 15.5 && fz > -7.5 && fz < 8.0)) {
         dummy.scale.setScalar(0.001);
         dummy.position.set(0, -10, 0);
       } else {
@@ -393,6 +412,7 @@ export class Stage1Desert extends BaseBackdrop {
     }
     pearMesh.instanceMatrix.needsUpdate = true;
     this.group.add(pearMesh);
+    this.group.add(createStageLotDecals(1));
 
     // =========================================================================
     // LIVE DESERT ATMOSPHERE (HIGH/ULTRA ONLY — STATIC ON MEDIUM/LOW FOR MAX FPS)
@@ -710,11 +730,11 @@ export class Stage1Desert extends BaseBackdrop {
   }
 
   private buildDesertAtmosphereFX(rand: () => number): void {
-    // 1. Rolling wireframe desert tumbleweeds along highway verge
+    // 1. Rolling wireframe desert tumbleweeds confined cleanly between mileage sign (x=17.5) and guardrails (x=27.6)
     const twigMat = new THREE.MeshStandardMaterial({ color: 0x8f6b43, roughness: 0.94 });
     for (let i = 0; i < 3; i++) {
       const tw = createTumbleweedMesh(twigMat);
-      const baseX = 21 + i * 3.2;
+      const baseX = 20.4 + i * 1.9;
       tw.position.set(baseX, 0.46, -28 + i * 24);
       tw.scale.setScalar(0.75 + rand() * 0.45);
       this.group.add(tw);

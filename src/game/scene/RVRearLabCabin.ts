@@ -1,5 +1,6 @@
 import * as THREE from 'three/webgpu';
 import { createFabricPBRMaterial } from '../core/ProceduralPBRFactory';
+import { createLabGlassMaterial } from '../core/TSLMaterialEnhancers';
 
 export interface RearCabinMaterials {
   woodMat: THREE.Material;
@@ -179,15 +180,16 @@ export function buildRVRearLabCabin(mats: RearCabinMaterials): THREE.Group {
     rear.add(slat);
   }
 
-  // 2. Carpeted Wheel-Well Enclosure Boxes (completely hide rear tires at x = ±1.24, y = 0.43, z = 1.85!)
+  // 2. Carpeted Wheel-Well Enclosure Boxes (completely hide rear tires at x = ±1.24, y = 0.43, z = 1.85;
+  // top kept at Y=0.965 strictly below the bottom steel shelf deck at Y=0.972)
   const carpetMat = createFabricPBRMaterial({ color: 0x4c4036, pattern: 'canvas', roughness: 0.94 });
   for (const side of [-1, 1]) {
-    const wellBox = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.46, 1.16), carpetMat);
-    wellBox.position.set(side * 0.9, 0.72, 1.85);
+    const wellBox = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.44, 1.16), carpetMat);
+    wellBox.position.set(side * 0.9, 0.71, 1.85);
     wellBox.castShadow = true;
     wellBox.receiveShadow = true;
-    const wellTrim = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.04, 1.18), darkWoodMat);
-    wellTrim.position.set(side * 0.9, 0.96, 1.85);
+    const wellTrim = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.036, 1.18), darkWoodMat);
+    wellTrim.position.set(side * 0.9, 0.947, 1.85);
     rear.add(wellBox, wellTrim);
   }
 
@@ -243,39 +245,61 @@ export function buildRVRearLabCabin(mats: RearCabinMaterials): THREE.Group {
   sack2.rotation.y = -0.08;
   sack2.castShadow = true;
 
-  // Translucent blue 5-gallon distilled water carboy jug
-  const carboyMat = new THREE.MeshPhysicalMaterial({
-    color: 0x38bdf8,
-    roughness: 0.16,
-    metalness: 0.04,
-    transparent: true,
-    opacity: 0.78,
+  // Translucent optical blue 5-gallon distilled water carboy jug
+  const carboyMat = createLabGlassMaterial({
+    tintHex: 0x38bdf8,
+    edgeTintHex: 0x0284c7,
+    baseOpacity: 0.32,
+    fresnelOpacity: 0.82,
+    roughness: 0.12,
   });
   const carboyBody = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.42, 18), carboyMat);
   carboyBody.position.set(0, 0.72, 0.36);
+  // Translucent distilled water liquid volume + bright surface meniscus ring inside carboy
+  const carboyWater = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.146, 0.146, 0.29, 16),
+    new THREE.MeshStandardMaterial({ color: 0x0ea5e9, roughness: 0.14, transparent: true, opacity: 0.62 })
+  );
+  carboyWater.position.set(0, 0.66, 0.36);
+  const carboyMeniscus = new THREE.Mesh(
+    new THREE.TorusGeometry(0.144, 0.005, 6, 18),
+    new THREE.MeshStandardMaterial({ color: 0xbae6fd, emissive: 0x38bdf8, emissiveIntensity: 0.65, roughness: 0.1 })
+  );
+  carboyMeniscus.rotation.x = Math.PI / 2;
+  carboyMeniscus.position.set(0, 0.806, 0.36);
   const carboyShoulder = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.16, 0.11, 18), carboyMat);
   carboyShoulder.position.set(0, 0.985, 0.36);
   const carboyCap = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.048, 0.04, 14), new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.4 }));
   carboyCap.position.set(0, 1.055, 0.36);
-  shelfGroup.add(sack1, sack2, carboyBody, carboyShoulder, carboyCap);
+  shelfGroup.add(sack1, sack2, carboyBody, carboyWater, carboyMeniscus, carboyShoulder, carboyCap);
 
-  // Middle Deck (y = 1.18): Amber Glass Reagent Bottles + Glowing Blue Crema Jars + Digital Scale
-  const amberGlassMat = new THREE.MeshPhysicalMaterial({
-    color: 0x9a3412,
-    roughness: 0.16,
-    metalness: 0.05,
-    transparent: true,
-    opacity: 0.88,
+  // Middle Deck (y = 1.18): Amber Glass Reagent Bottles + Meniscus Fills + Glowing Blue Crema Jars + Digital Scale
+  const amberGlassMat = createLabGlassMaterial({
+    tintHex: 0x9a3412,
+    edgeTintHex: 0x7c2d12,
+    baseOpacity: 0.38,
+    fresnelOpacity: 0.84,
+    roughness: 0.12,
   });
+  const amberLiquidMat = new THREE.MeshStandardMaterial({
+    color: 0xd97706,
+    emissive: 0x78350f,
+    emissiveIntensity: 0.35,
+    roughness: 0.18,
+  });
+  const fillFracs = [0.78, 0.54, 0.86, 0.62];
   for (let i = 0; i < 4; i++) {
     const bz = -0.58 + i * 0.21;
     const bBody = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.058, 0.22, 14), amberGlassMat);
     bBody.position.set(-0.08 + (i % 2) * 0.14, 1.29, bz);
+    const fillH = 0.19 * fillFracs[i];
+    const bFluid = new THREE.Mesh(new THREE.CylinderGeometry(0.049, 0.051, fillH, 12), amberLiquidMat);
+    bFluid.position.set(bBody.position.x, 1.185 + fillH * 0.5, bz);
     const bNeck = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.048, 0.07, 12), amberGlassMat);
     bNeck.position.set(bBody.position.x, 1.435, bz);
     const bCap = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.026, 0.032, 12), rubberMat);
     bCap.position.set(bBody.position.x, 1.485, bz);
-    shelfGroup.add(bBody, bNeck, bCap);
+    shelfGroup.add(bBody, bFluid, bNeck, bCap);
   }
 
   // Two glowing Blue Crema reserve jars
@@ -285,11 +309,12 @@ export function buildRVRearLabCabin(mats: RearCabinMaterials): THREE.Group {
     emissiveIntensity: 1.55,
     roughness: 0.2,
   });
-  const clearGlassMat = new THREE.MeshPhysicalMaterial({
-    color: 0xe0f2fe,
-    roughness: 0.12,
-    transparent: true,
-    opacity: 0.45,
+  const clearGlassMat = createLabGlassMaterial({
+    tintHex: 0xe0f2fe,
+    edgeTintHex: 0x93e8f8,
+    baseOpacity: 0.22,
+    fresnelOpacity: 0.76,
+    roughness: 0.08,
   });
   for (const jz of [0.24, 0.44]) {
     const jar = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.068, 0.19, 14), clearGlassMat);
@@ -350,6 +375,7 @@ export function buildRVRearLabCabin(mats: RearCabinMaterials): THREE.Group {
   respCart.rotation.z = Math.PI / 2;
   respCart.position.set(0.11, -0.07, 0.28);
   hookGroup.add(wallHook, suitBody, suitHood, suitSleeveL, suitSleeveR, respMask, respCart);
+  rear.userData.hazmatHookGroup = hookGroup;
   rear.add(hookGroup);
 
   // 6. Right-Rear Compact Lab Mini-Fridge (x = 0.88, z = 0.96) — cleanly past the serving counter
@@ -369,6 +395,12 @@ export function buildRVRearLabCabin(mats: RearCabinMaterials): THREE.Group {
     new THREE.MeshStandardMaterial({ color: 0x0ea5e9, emissive: 0x0ea5e9, emissiveIntensity: 0.6 })
   );
   fridgeBadge.position.set(-0.315, 0.76, -0.06);
+  // Subtle cool internal chiller gasket glow strip along fridge door seam
+  const fridgeSealGlow = new THREE.Mesh(
+    new THREE.BoxGeometry(0.008, 0.76, 0.014),
+    new THREE.MeshStandardMaterial({ color: 0xe0f2fe, emissive: 0x7dd3fc, emissiveIntensity: 0.9 })
+  );
+  fridgeSealGlow.position.set(-0.278, 0.44, 0.262);
   // Cold storage crate + cups stacked on top of mini-fridge
   const crateOnFridge = new THREE.Mesh(
     new THREE.BoxGeometry(0.36, 0.22, 0.38),
@@ -380,7 +412,7 @@ export function buildRVRearLabCabin(mats: RearCabinMaterials): THREE.Group {
     new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.4 })
   );
   cupStack.position.set(-0.1, 0.99, -0.15);
-  fridgeGroup.add(fridgeCabinet, fridgeDoor, fridgeHandle, fridgeBadge, crateOnFridge, cupStack);
+  fridgeGroup.add(fridgeCabinet, fridgeDoor, fridgeHandle, fridgeBadge, fridgeSealGlow, crateOnFridge, cupStack);
   rear.add(fridgeGroup);
 
   // 7. Right-Rear Camper Bunk Bed with Mattress, Folded Blanket & Pillow (x = 0.84, z = 1.44 .. 3.04)
@@ -468,6 +500,24 @@ export function buildRVRearLabCabin(mats: RearCabinMaterials): THREE.Group {
     const beam = new THREE.Mesh(new THREE.BoxGeometry(2.38, 0.055, 0.07), darkWoodMat);
     beam.position.set(0, 2.56, bz);
     rear.add(beam);
+  }
+
+  // Warm slatted Venetian-blind desert sunlight bands cast across rear bunk & center rug
+  const slatLightMat = new THREE.MeshBasicMaterial({
+    color: 0xffd89b,
+    transparent: true,
+    opacity: 0.14,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+  });
+  for (let i = 0; i < 5; i++) {
+    const band = new THREE.Mesh(new THREE.PlaneGeometry(0.62, 0.055), slatLightMat);
+    band.rotation.x = -Math.PI / 2;
+    band.position.set(0.02, 0.518, 2.24 + i * 0.14);
+    band.userData.lodTier = 'medium';
+    rear.add(band);
   }
 
   return rear;

@@ -1,11 +1,21 @@
 import * as THREE from 'three/webgpu';
 import type { BeanId } from '../types';
-import { disposeObject3D } from '../core/disposeUtils';
+import { createContactShadowDisc, disposeObject3D } from '../core/disposeUtils';
 import { createBrushedSteelPBRMaterial } from '../core/ProceduralPBRFactory';
+import { createLabGlassMaterial } from '../core/TSLMaterialEnhancers';
+
+interface HopperBeanRef {
+  mesh: THREE.Mesh;
+  baseY: number;
+  ang: number;
+  rad: number;
+  phase: number;
+}
 
 export class GrinderStation {
   public readonly group = new THREE.Group();
   private hopperBeansMat: THREE.MeshStandardMaterial;
+  private hopperBeans: HopperBeanRef[] = [];
   private glowRing: THREE.Mesh;
   private grindSpinTime = 0;
   private burrDisk: THREE.Mesh;
@@ -17,12 +27,12 @@ export class GrinderStation {
     const steelMat = createBrushedSteelPBRMaterial({ color: 0xc2cbd2, roughness: 0.26, metalness: 0.85 });
     const brassMat = new THREE.MeshStandardMaterial({ color: 0xc99c4a, roughness: 0.3, metalness: 0.86 });
     const darkMat = new THREE.MeshStandardMaterial({ color: 0x1c2024, roughness: 0.5, metalness: 0.48 });
-    const glassMat = new THREE.MeshPhysicalMaterial({
-      color: 0xeef8fc,
-      roughness: 0.1,
-      metalness: 0.05,
-      transparent: true,
-      opacity: 0.42,
+    const glassMat = createLabGlassMaterial({
+      tintHex: 0xeef8fc,
+      edgeTintHex: 0xc2ebe6,
+      baseOpacity: 0.22,
+      fresnelOpacity: 0.72,
+      roughness: 0.08,
     });
 
     // Cast-iron plinth + 4 rubber anti-vibration feet + drip catch tray
@@ -91,28 +101,36 @@ export class GrinderStation {
     const beanMass = new THREE.Mesh(new THREE.CylinderGeometry(0.098, 0.046, 0.13, 16), this.hopperBeansMat);
     beanMass.position.y = 0.415;
 
-    // Individual sculpted coffee beans crowning the top of the hopper mass
+    // Individual sculpted coffee beans crowning the top of the hopper mass (agitated during grinding!)
     const singleBeanGeo = new THREE.SphereGeometry(0.014, 8, 6);
     singleBeanGeo.scale(1.3, 0.72, 0.85);
     for (let b = 0; b < 14; b++) {
       const ang = (b / 14) * Math.PI * 2;
       const rad = 0.024 + (b % 3) * 0.025;
+      const baseY = 0.482 + (b % 2) * 0.008;
       const bean = new THREE.Mesh(singleBeanGeo, this.hopperBeansMat);
-      bean.position.set(Math.cos(ang) * rad, 0.482 + (b % 2) * 0.008, Math.sin(ang) * rad);
+      bean.position.set(Math.cos(ang) * rad, baseY, Math.sin(ang) * rad);
       bean.rotation.set(0.2 * b, ang, 0.3);
       this.group.add(bean);
+      this.hopperBeans.push({ mesh: bean, baseY, ang, rad, phase: b * 0.91 });
     }
 
     this.burrDisk = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.052, 0.016, 10), steelMat);
     this.burrDisk.position.y = 0.34;
 
-    // Tutorial / hover glow ring
+    // Grounding contact shadow disc for LOW/MEDIUM when screen-space GTAO is disabled
+    const contactShadow = createContactShadowDisc(0.2, 0.34);
+    contactShadow.position.y = 0.004;
+    contactShadow.userData.lowMediumContactShadow = true;
+    this.group.add(contactShadow);
+
+    // Tutorial / hover glow ring (restrained per 30% bloom subtlety rule)
     this.glowRing = new THREE.Mesh(
       new THREE.RingGeometry(0.145, 0.19, 24),
       new THREE.MeshStandardMaterial({
         color: 0xf59e0b,
         emissive: 0xf59e0b,
-        emissiveIntensity: 1.6,
+        emissiveIntensity: 1.15,
         side: THREE.DoubleSide,
       })
     );
@@ -162,10 +180,26 @@ export class GrinderStation {
   update(dt: number, elapsed: number): void {
     if (this.grindSpinTime > 0) {
       this.grindSpinTime = Math.max(0, this.grindSpinTime - dt);
+      const intensity = Math.min(1, this.grindSpinTime / 0.25);
       this.burrDisk.rotation.y += dt * 28;
-      this.group.position.x = this.baseX + Math.sin(elapsed * 72) * 0.004;
+      this.group.position.x = this.baseX + Math.sin(elapsed * 72) * 0.004 * intensity;
+
+      // Hopping & swirling hopper beans pulled toward the center burrs
+      for (let i = 0; i < this.hopperBeans.length; i++) {
+        const b = this.hopperBeans[i];
+        const swirlAng = b.ang + elapsed * 7.5;
+        const hop = Math.abs(Math.sin(elapsed * 26 + b.phase)) * 0.024 * intensity;
+        const pullRad = b.rad * (1 - 0.22 * intensity);
+        b.mesh.position.set(Math.cos(swirlAng) * pullRad, b.baseY + hop, Math.sin(swirlAng) * pullRad);
+        b.mesh.rotation.x += dt * 9.5;
+        b.mesh.rotation.z += dt * 6.2;
+      }
     } else {
       this.group.position.x = this.baseX;
+      for (let i = 0; i < this.hopperBeans.length; i++) {
+        const b = this.hopperBeans[i];
+        b.mesh.position.y += (b.baseY - b.mesh.position.y) * (1 - Math.exp(-12 * dt));
+      }
     }
 
     if (this.glowRing.visible) {

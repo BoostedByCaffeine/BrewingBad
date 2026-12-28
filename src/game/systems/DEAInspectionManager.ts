@@ -1,6 +1,7 @@
 import * as THREE from 'three/webgpu';
 import {
   createBaseHumanoidRig,
+  updateHeadLookAt,
   updateRigBlinkingAndBreath,
   type HumanoidRigParts,
 } from '../assets/characters/characterUtils';
@@ -31,8 +32,17 @@ export class DEAInspectionManager {
   private scanElapsed = 0;
   private departTimer = 0;
 
-  private readonly startPos = new THREE.Vector3(6.8, 0, -2.6);
-  private readonly windowPos = new THREE.Vector3(2.45, 0, -0.58);
+  private readonly startPos = new THREE.Vector3(6.8, 0, -2.8);
+  // Lane 2 offset (-0.82 Z) keeps Hank cleanly beside any active Lane 1 customer at (1.88, -0.22)
+  private readonly windowPos = new THREE.Vector3(2.48, 0, -0.82);
+
+  // Stage-specific collision-free pull-up bays for Hank's Federal DEA SUV (including contact-shadow clearance)
+  private static readonly STAGE_SUV_BAYS: Record<number, { x: number; z: number; rotY: number; hankStartX: number; hankStartZ: number }> = {
+    1: { x: 8.6, z: 3.4, rotY: -2.25, hankStartX: 6.4, hankStartZ: 2.1 },
+    2: { x: 6.6, z: 3.9, rotY: -2.38, hankStartX: 5.4, hankStartZ: 2.3 },
+    3: { x: 9.15, z: -3.5, rotY: -Math.PI / 2, hankStartX: 6.6, hankStartZ: -2.8 },
+    4: { x: 7.55, z: -4.2, rotY: -0.58, hankStartX: 6.2, hankStartZ: -2.7 },
+  };
 
   constructor() {
     this.group.name = 'DEAInspectionManager';
@@ -114,8 +124,12 @@ export class DEAInspectionManager {
   }
 
   setHeatLevel(deaHeat: number, stageId: number): void {
+    const bay = DEAInspectionManager.STAGE_SUV_BAYS[stageId] ?? DEAInspectionManager.STAGE_SUV_BAYS[4];
+    this.suvGroup.position.set(bay.x, 0, bay.z);
+    this.suvGroup.rotation.y = bay.rotY;
+    this.startPos.set(bay.hankStartX, 0, bay.hankStartZ);
     // Unmarked SUV parks across the lot at 25%+ DEA Heat on Stage 3+ (or any stage if Heat >= 25 via dev trigger)
-    this.suvGroup.visible = deaHeat >= 25 || this.active || stageId >= 3 && deaHeat >= 20;
+    this.suvGroup.visible = deaHeat >= 25 || this.active || (stageId >= 3 && deaHeat >= 20);
   }
 
   startSpotCheck(hasStrayCat: boolean): void {
@@ -156,7 +170,8 @@ export class DEAInspectionManager {
   update(
     dt: number,
     elapsed: number,
-    blueSyrupExposed: boolean
+    blueSyrupExposed: boolean,
+    walterWorldPos?: THREE.Vector3
   ): HankInspectionEvent | null {
     // Dashboard strobes flash only while active inspection is underway
     if (this.active && (this.phase === 'approaching' || this.phase === 'scanning')) {
@@ -185,6 +200,9 @@ export class DEAInspectionManager {
       this.hankRig.armL.rotation.x = -walk * 0.3;
       this.hankRig.armR.rotation.x = walk * 0.3;
       this.hankRig.hips.position.y = 0.96 + Math.abs(Math.cos(elapsed * 6.4)) * 0.03;
+      if (walterWorldPos) {
+        updateHeadLookAt(this.hankRig, walterWorldPos, dt, 0.52, 0.24);
+      }
 
       if (this.timer <= 2.2) {
         this.phase = 'scanning';
