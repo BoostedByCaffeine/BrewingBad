@@ -3,13 +3,21 @@ import { disposeObject3D } from '../../core/disposeUtils';
 import { createFabricPBRMaterial } from '../../core/ProceduralPBRFactory';
 import type { ReagentId, StationId } from '../../types';
 
+import { BrewActionQueue, easeBellCurve, easeInOutCubic, easeOutBack, smoothstep } from '../../core/BrewActionQueue';
+
 export type WalterActionKind =
   | StationId
   | 'grind'
   | 'boil'
+  | 'pour_transfer'
   | 'steam'
+  | 'pump_syrup'
+  | 'sprinkle_reagent'
   | 'edible'
   | 'serve'
+  | 'wipe'
+  | 'calibrate'
+  | 'restock'
   | 'dump';
 
 export interface WalterRig {
@@ -282,21 +290,49 @@ export function createWalterRoastHands(): WalterRig {
   serveCupProp.visible = false;
   right.propSocket.add(serveCupProp);
 
+  // 7. Microfiber Counter Wipe Cloth (Phase 2 RV Activity)
+  const towelProp = new THREE.Group();
+  const towelFold = new THREE.Mesh(
+    new THREE.BoxGeometry(0.088, 0.016, 0.072),
+    new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.9 })
+  );
+  const towelStripe = new THREE.Mesh(
+    new THREE.BoxGeometry(0.089, 0.017, 0.014),
+    new THREE.MeshStandardMaterial({ color: 0x10b981, roughness: 0.85 })
+  );
+  towelStripe.position.z = 0.02;
+  towelProp.add(towelFold, towelStripe);
+  towelProp.position.set(0, -0.01, 0.022);
+  towelProp.visible = false;
+  right.propSocket.add(towelProp);
+
+  const allProps = [tamperProp, timerProp, pitcherProp, pipetteProp, edibleProp, serveCupProp, towelProp];
   const hideAllProps = () => {
-    tamperProp.visible = false;
-    timerProp.visible = false;
-    pitcherProp.visible = false;
-    pipetteProp.visible = false;
-    edibleProp.visible = false;
-    serveCupProp.visible = false;
+    for (let i = 0; i < allProps.length; i++) {
+      allProps[i].visible = false;
+    }
   };
 
   // Comfortable lower-corner framing well inside near plane & clear of counter meshes
   const baseLeftPos = new THREE.Vector3(-0.27, -0.255, -0.35);
   const baseRightPos = new THREE.Vector3(0.27, -0.255, -0.35);
 
-  let actionTimer = 0;
-  let actionStation: StationId | null = null;
+  type NormalizedWalterAction =
+    | 'grinder'
+    | 'bunsen'
+    | 'pour_transfer'
+    | 'milk'
+    | 'pump_syrup'
+    | 'sprinkle_reagent'
+    | 'edibles'
+    | 'window'
+    | 'wipe'
+    | 'calibrate'
+    | 'restock'
+    | 'dump';
+
+  const actionQueue = new BrewActionQueue<NormalizedWalterAction>(3);
+  let activeReagentHint: ReagentId = 'blue_syrup';
   let gloveSnapTimer = 0;
   let hoverNdcX = 0;
   let hoverNdcY = 0;
@@ -333,6 +369,7 @@ export function createWalterRoastHands(): WalterRig {
       lookLagVelY += Math.max(-4, Math.min(4, pitchVel)) * 0.14;
     },
     setReagentHint(reagent) {
+      activeReagentHint = reagent;
       if (reagent === 'chili_p') {
         pipLiquidMat.color.setHex(0xef4444);
         pipLiquidMat.emissive.setHex(0xdc2626);
@@ -345,20 +382,49 @@ export function createWalterRoastHands(): WalterRig {
       }
     },
     triggerAction(action) {
-      const normalized: StationId =
-        action === 'grind' || action === 'grinder'
-          ? 'grinder'
-          : action === 'boil' || action === 'bunsen'
-            ? 'bunsen'
-            : action === 'steam' || action === 'milk'
-              ? 'milk'
-              : action === 'pipette'
-                ? 'pipette'
-                : action === 'edible' || action === 'edibles'
-                  ? 'edibles'
-                  : 'window';
-      actionStation = normalized;
-      actionTimer = 0.56;
+      let normalized: NormalizedWalterAction;
+      let duration = 0.58;
+      if (action === 'grind' || action === 'grinder') {
+        normalized = 'grinder';
+        duration = 0.6;
+      } else if (action === 'pour_transfer') {
+        normalized = 'pour_transfer';
+        duration = 0.72;
+      } else if (action === 'boil' || action === 'bunsen') {
+        normalized = 'bunsen';
+        duration = 0.54;
+      } else if (action === 'steam' || action === 'milk') {
+        normalized = 'milk';
+        duration = 0.78;
+      } else if (action === 'pump_syrup') {
+        normalized = 'pump_syrup';
+        duration = 0.52;
+      } else if (action === 'sprinkle_reagent') {
+        normalized = 'sprinkle_reagent';
+        duration = 0.56;
+      } else if (action === 'pipette') {
+        normalized = activeReagentHint === 'blue_syrup' ? 'pump_syrup' : 'sprinkle_reagent';
+        duration = activeReagentHint === 'blue_syrup' ? 0.52 : 0.56;
+      } else if (action === 'edible' || action === 'edibles') {
+        normalized = 'edibles';
+        duration = 0.62;
+      } else if (action === 'wipe') {
+        normalized = 'wipe';
+        duration = 0.72;
+      } else if (action === 'calibrate') {
+        normalized = 'calibrate';
+        duration = 0.54;
+      } else if (action === 'restock') {
+        normalized = 'restock';
+        duration = 0.58;
+      } else if (action === 'dump') {
+        normalized = 'dump';
+        duration = 0.48;
+      } else {
+        normalized = 'window';
+        duration = 0.62;
+      }
+      actionQueue.enqueue(normalized, duration);
     },
     triggerGloveSnap() {
       gloveSnapTimer = 0.36;
@@ -405,7 +471,7 @@ export function createWalterRoastHands(): WalterRig {
 
       if (gloveSnapTimer > 0) {
         gloveSnapTimer = Math.max(0, gloveSnapTimer - dt);
-        const snap = Math.sin((1 - gloveSnapTimer / 0.36) * Math.PI);
+        const snap = easeBellCurve(1 - gloveSnapTimer / 0.36, 0.32, 0.68);
         lx += 0.075 * snap;
         rx -= 0.075 * snap;
         ly += 0.055 * snap;
@@ -417,73 +483,175 @@ export function createWalterRoastHands(): WalterRig {
       }
 
       hideAllProps();
+      const sample = actionQueue.step(dt);
 
-      if (actionTimer > 0) {
-        actionTimer = Math.max(0, actionTimer - dt);
-        const t = 1 - actionTimer / 0.56; // 0 -> 1
-        const pulse = Math.sin(t * Math.PI);
+      if (sample.active && sample.kind) {
+        const t = sample.t;
+        const env = sample.envelope;
+        const propScale = Math.max(0.01, easeOutBack(Math.min(1, env * 1.15), 0.7));
 
-        if (actionStation === 'grinder') {
+        if (sample.kind === 'grinder') {
+          // Espresso tamper double-tamp press with firm settle bounce
           tamperProp.visible = true;
-          const tampBounce = Math.sin(t * Math.PI * 2) * 0.018 * pulse;
-          rx -= 0.1 * pulse;
-          ry += 0.085 * pulse - tampBounce;
-          rz -= 0.055 * pulse;
-          rRx += 0.22 * pulse;
-          rWristX = -0.25 * pulse;
+          tamperProp.scale.setScalar(propScale);
+          const tampStroke = Math.pow(Math.sin(t * Math.PI * 2), 2) * 0.032 * env;
+          rx -= 0.1 * env;
+          ry += 0.09 * env - tampStroke;
+          rz -= 0.055 * env;
+          rRx += 0.24 * env;
+          rWristX = -0.28 * env - tampStroke * 3.5;
           rCurl = 0.92;
-          // Left hand steadies portafilter edge
-          lx += 0.06 * pulse;
-          ly += 0.03 * pulse;
-          lCurl = 0.72;
-        } else if (actionStation === 'bunsen') {
+          lx += 0.065 * env;
+          ly += 0.035 * env;
+          lCurl = 0.74;
+        } else if (sample.kind === 'bunsen') {
+          // Brass valve twist + lab stopwatch lift
           timerProp.visible = true;
-          rx -= 0.08 * pulse;
-          ry += 0.095 * pulse;
-          rz -= 0.04 * pulse;
-          rRx += 0.34 * pulse;
-          rRy -= 0.18 * pulse;
+          timerProp.scale.setScalar(propScale);
+          rx -= 0.08 * env;
+          ry += 0.095 * env;
+          rz -= 0.04 * env;
+          rRx += 0.34 * env;
+          rRy -= 0.18 * env;
           rCurl = 0.85;
           watchNeedle.rotation.z = -elapsed * 6.5;
-        } else if (actionStation === 'milk') {
-          pitcherProp.visible = true;
-          const pourTilt = Math.sin(t * Math.PI) * 0.65;
-          rx -= 0.11 * pulse;
-          ry += 0.09 * pulse;
-          rz -= 0.05 * pulse;
-          rWristZ = pourTilt;
-          rRx += 0.18 * pulse;
-          rCurl = 0.88;
-        } else if (actionStation === 'pipette') {
-          pipetteProp.visible = true;
-          const dropPulse = Math.sin(t * Math.PI * 3) * 0.012;
-          rx -= 0.12 * pulse;
-          ry += 0.105 * pulse + dropPulse;
-          rz -= 0.06 * pulse;
-          rRx += 0.28 * pulse;
-          rWristX = -0.35 * pulse;
-          rCurl = 0.96;
-        } else if (actionStation === 'edibles') {
-          edibleProp.visible = true;
-          rx -= 0.09 * pulse;
-          ry += 0.075 * pulse;
-          rz -= 0.065 * pulse;
-          rRx += 0.18 * pulse;
-          rCurl = 0.84;
-        } else if (actionStation === 'window') {
+          // Left hand twists brass gas valve smoothly
+          lx += 0.05 * env;
+          ly += 0.04 * env;
+          lWristZ = -0.45 * Math.sin(t * Math.PI);
+          lCurl = 0.76;
+        } else if (sample.kind === 'pour_transfer') {
+          // Arced extraction transfer: left hand tilts vessel while right hand steadies cup
           serveCupProp.visible = true;
-          rx -= 0.11 * pulse;
-          ry += 0.095 * pulse;
-          rz -= 0.09 * pulse;
-          rRx += 0.15 * pulse;
+          serveCupProp.scale.setScalar(propScale);
+          const arcPhase = easeInOutCubic(smoothstep(0.15, 0.82, t));
+          const tiltCurve = Math.sin(arcPhase * Math.PI);
+          lx += 0.11 * env;
+          ly += 0.095 * env + tiltCurve * 0.025;
+          lz -= 0.06 * env;
+          lWristZ = -0.68 * tiltCurve;
+          lRx += 0.22 * env;
+          lCurl = 0.84;
+
+          rx -= 0.075 * env;
+          ry += 0.055 * env;
+          rz -= 0.05 * env;
+          rWristX = -0.14 * env;
+          rCurl = 0.72;
+        } else if (sample.kind === 'milk') {
+          // Two-phase milk steamer: steam whirl (0..0.42) -> smooth arced pitcher pour & return (0.42..1)
+          pitcherProp.visible = true;
+          pitcherProp.scale.setScalar(propScale);
+          const pourPhase = smoothstep(0.36, 0.85, t);
+          const pourArc = Math.sin(pourPhase * Math.PI);
+          const steamShake = t < 0.4 ? Math.sin(elapsed * 28) * 0.005 * env : 0;
+          rx -= (0.08 + pourArc * 0.065) * env;
+          ry += (0.07 + pourArc * 0.048) * env + steamShake;
+          rz -= (0.04 + pourArc * 0.045) * env;
+          rWristZ = 0.72 * pourArc;
+          rWristX = -0.18 * pourArc;
+          rRx += 0.2 * env;
+          rCurl = 0.88;
+          lx += 0.05 * pourArc;
+          ly += 0.03 * pourArc;
+          lCurl = 0.65;
+        } else if (sample.kind === 'pump_syrup') {
+          // Dedicated syrup pump depress + brisk elastic rebound stroke
+          pipetteProp.visible = true;
+          pipetteProp.scale.setScalar(propScale);
+          const depress = smoothstep(0.18, 0.44, t) * (1 - smoothstep(0.46, 0.78, t));
+          const rebound = Math.sin(smoothstep(0.45, 0.92, t) * Math.PI) * 0.014;
+          rx -= 0.115 * env;
+          ry += 0.115 * env - depress * 0.048 + rebound;
+          rz -= 0.062 * env;
+          rRx += 0.26 * env + depress * 0.16;
+          rWristX = -0.32 * env - depress * 0.22;
+          rCurl = 0.94;
+          lx += 0.05 * env;
+          ly += 0.028 * env;
+          lCurl = 0.66;
+        } else if (sample.kind === 'sprinkle_reagent') {
+          // Distinct tilt-and-shake sprinkle cadence for dry spices (Chili-P / Ricin-amon)
+          pipetteProp.visible = true;
+          pipetteProp.scale.setScalar(propScale);
+          const shake = Math.sin(t * Math.PI * 5) * 0.022 * env;
+          rx -= 0.11 * env - shake * 0.4;
+          ry += 0.11 * env + Math.abs(shake) * 0.65;
+          rz -= 0.06 * env;
+          rRx += 0.3 * env;
+          rWristZ = 0.48 * env + shake * 8.5;
+          rWristX = -0.26 * env;
+          rCurl = 0.92;
+        } else if (sample.kind === 'edibles') {
+          // Bakery tongs lift out of warmer hood -> arced drop + settle onto cup pad
+          edibleProp.visible = true;
+          edibleProp.scale.setScalar(propScale);
+          const liftArc = Math.sin(t * Math.PI);
+          const settleDip = smoothstep(0.58, 0.85, t) * (1 - smoothstep(0.85, 1.0, t)) * 0.024;
+          rx -= (0.08 + liftArc * 0.03) * env;
+          ry += (0.065 + liftArc * 0.04) * env - settleDip;
+          rz -= 0.07 * env;
+          rRx += 0.2 * env;
+          rWristX = -0.22 * settleDip * 18;
+          rCurl = 0.84;
+        } else if (sample.kind === 'wipe') {
+          // Smooth horizontal figure-8 microfiber towel wipe across counter bench
+          towelProp.visible = true;
+          towelProp.scale.setScalar(propScale);
+          const sweepX = Math.sin(t * Math.PI * 3) * 0.095 * env;
+          const sweepZ = Math.cos(t * Math.PI * 3) * 0.024 * env;
+          rx -= 0.09 * env - sweepX;
+          ry += 0.03 * env;
+          rz -= 0.085 * env + sweepZ;
+          rRx -= 0.12 * env;
+          rWristZ = -sweepX * 2.2;
+          rCurl = 0.68;
+        } else if (sample.kind === 'calibrate') {
+          // Crisp brass purge valve turn & hold
+          const twist = Math.sin(t * Math.PI) * 0.72;
+          lx += 0.095 * env;
+          ly += 0.075 * env;
+          lz -= 0.06 * env;
+          lWristZ = -twist;
+          lCurl = 0.88;
+        } else if (sample.kind === 'restock') {
+          // Dual-hand neat cup-stack / canister tidy lift & place
+          const lift = Math.sin(t * Math.PI);
+          rx -= 0.085 * env;
+          ry += (0.06 + lift * 0.045) * env;
+          rz -= 0.06 * env;
+          lx += 0.075 * env;
+          ly += (0.05 + lift * 0.035) * env;
+          lCurl = 0.82;
+          rCurl = 0.82;
+        } else if (sample.kind === 'dump') {
+          // Brisk wrist-flick discard tilt
+          serveCupProp.visible = true;
+          serveCupProp.scale.setScalar(propScale);
+          const flip = easeInOutCubic(smoothstep(0.18, 0.72, t));
+          rx -= 0.08 * env;
+          ry += 0.06 * env;
+          rWristZ = 1.15 * flip * env;
+          rCurl = 0.82;
+        } else {
+          // Arced forward cup delivery to serving window / Express Curb
+          serveCupProp.visible = true;
+          serveCupProp.scale.setScalar(propScale);
+          const forwardArc = Math.sin(t * Math.PI);
+          rx -= 0.115 * env;
+          ry += (0.08 + forwardArc * 0.03) * env;
+          rz -= (0.08 + forwardArc * 0.04) * env;
+          rRx += 0.16 * env;
+          rWristX = -0.14 * forwardArc;
           rCurl = 0.78;
-          lx += 0.05 * pulse;
-          ly += 0.035 * pulse;
-          lCurl = 0.52;
+          lx += 0.055 * env;
+          ly += 0.04 * env;
+          lCurl = 0.54;
         }
       } else if (isBoiling) {
         // Live Bunsen monitoring stance: brass stopwatch raised cleanly in right hand!
         timerProp.visible = true;
+        timerProp.scale.setScalar(1);
         watchNeedle.rotation.z = -elapsed * 5.2;
         rx -= 0.065;
         ry += 0.08 + Math.sin(elapsed * 5.5) * 0.005;

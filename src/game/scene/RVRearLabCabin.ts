@@ -1,6 +1,7 @@
 import * as THREE from 'three/webgpu';
 import { createFabricPBRMaterial } from '../core/ProceduralPBRFactory';
 import { createLabGlassMaterial } from '../core/TSLMaterialEnhancers';
+import { mergeStaticGeometries, placeGeo } from './backdrops/kit/GeometryMergeUtils';
 
 export interface RearCabinMaterials {
   woodMat: THREE.Material;
@@ -155,13 +156,11 @@ export function buildRVRearLabCabin(mats: RearCabinMaterials): THREE.Group {
   rearInnerWall.receiveShadow = true;
   rear.add(rearInnerWall);
 
-  const rearBaseboard = new THREE.Mesh(new THREE.BoxGeometry(2.38, 0.14, 0.06), darkWoodMat);
-  rearBaseboard.position.set(0, 0.56, 3.14);
-  rear.add(rearBaseboard);
+  // Rear frosted window + merged slatted retro Venetian blinds (8 slats -> 1 draw call)
+  const darkWoodParts: THREE.BufferGeometry[] = [];
+  darkWoodParts.push(placeGeo(new THREE.BoxGeometry(2.38, 0.14, 0.06), 0, 0.56, 3.14)); // Rear baseboard
+  darkWoodParts.push(placeGeo(new THREE.BoxGeometry(1.12, 0.64, 0.06), 0, 1.98, 3.14)); // Window frame
 
-  // Rear frosted window with slatted retro Venetian blinds (hides exterior & gives warm desert glow)
-  const winFrame = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.64, 0.06), darkWoodMat);
-  winFrame.position.set(0, 1.98, 3.14);
   const winGlowMat = new THREE.MeshStandardMaterial({
     color: 0xfde2b8,
     emissive: 0xd98a45,
@@ -170,28 +169,26 @@ export function buildRVRearLabCabin(mats: RearCabinMaterials): THREE.Group {
   });
   const winPane = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.52, 0.04), winGlowMat);
   winPane.position.set(0, 1.98, 3.125);
-  rear.add(winFrame, winPane);
+  rear.add(winPane);
 
   const blindMat = new THREE.MeshStandardMaterial({ color: 0xe6dac1, roughness: 0.68 });
+  const blindSlatParts: THREE.BufferGeometry[] = [];
   for (let i = 0; i < 8; i++) {
-    const slat = new THREE.Mesh(new THREE.BoxGeometry(0.98, 0.036, 0.022), blindMat);
-    slat.position.set(0, 2.2 - i * 0.062, 3.105);
-    slat.rotation.x = 0.34;
-    rear.add(slat);
+    blindSlatParts.push(placeGeo(new THREE.BoxGeometry(0.98, 0.036, 0.022), 0, 2.2 - i * 0.062, 3.105, 0.34, 0, 0));
   }
+  rear.add(new THREE.Mesh(mergeStaticGeometries(blindSlatParts), blindMat));
 
-  // 2. Carpeted Wheel-Well Enclosure Boxes (completely hide rear tires at x = ±1.24, y = 0.43, z = 1.85;
-  // top kept at Y=0.965 strictly below the bottom steel shelf deck at Y=0.972)
+  // 2. Carpeted Wheel-Well Enclosure Boxes (batched 2 boxes -> 1 draw call; top stays below shelf deck)
   const carpetMat = createFabricPBRMaterial({ color: 0x4c4036, pattern: 'canvas', roughness: 0.94 });
+  const wellCarpetParts: THREE.BufferGeometry[] = [];
   for (const side of [-1, 1]) {
-    const wellBox = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.44, 1.16), carpetMat);
-    wellBox.position.set(side * 0.9, 0.71, 1.85);
-    wellBox.castShadow = true;
-    wellBox.receiveShadow = true;
-    const wellTrim = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.036, 1.18), darkWoodMat);
-    wellTrim.position.set(side * 0.9, 0.947, 1.85);
-    rear.add(wellBox, wellTrim);
+    wellCarpetParts.push(placeGeo(new THREE.BoxGeometry(0.58, 0.44, 1.16), side * 0.9, 0.71, 1.85));
+    darkWoodParts.push(placeGeo(new THREE.BoxGeometry(0.6, 0.036, 1.18), side * 0.9, 0.947, 1.85));
   }
+  const mergedWells = new THREE.Mesh(mergeStaticGeometries(wellCarpetParts), carpetMat);
+  mergedWells.castShadow = true;
+  mergedWells.receiveShadow = true;
+  rear.add(mergedWells);
 
   // 3. Woven Southwestern Runner Rug along center aisle
   const rugMat = new THREE.MeshStandardMaterial({
@@ -207,23 +204,26 @@ export function buildRVRearLabCabin(mats: RearCabinMaterials): THREE.Group {
   const shelfGroup = new THREE.Group();
   shelfGroup.position.set(-0.88, 0.5, 1.92);
 
-  // 4 vertical chrome steel rack posts
+  // 4 vertical chrome steel rack posts batched -> 1 draw call
+  const rackPostParts: THREE.BufferGeometry[] = [];
   for (const px of [-0.26, 0.26]) {
     for (const pz of [-0.78, 0.78]) {
-      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 1.92, 10), chromeMat);
-      post.position.set(px, 0.96, pz);
-      post.castShadow = true;
-      shelfGroup.add(post);
+      rackPostParts.push(placeGeo(new THREE.CylinderGeometry(0.018, 0.018, 1.92, 10), px, 0.96, pz));
     }
   }
-  // 3 steel shelf decks (bottom sits cleanly over left wheel-well box at y = 0.49!)
+  const mergedPosts = new THREE.Mesh(mergeStaticGeometries(rackPostParts), chromeMat);
+  mergedPosts.castShadow = true;
+  shelfGroup.add(mergedPosts);
+
+  // 3 steel shelf decks batched -> 1 draw call (bottom sits cleanly over left wheel-well box at y = 0.49)
+  const shelfDeckParts: THREE.BufferGeometry[] = [];
   for (const sy of [0.49, 1.16, 1.78]) {
-    const deck = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.036, 1.62), darkMetalMat);
-    deck.position.set(0, sy, 0);
-    deck.castShadow = true;
-    deck.receiveShadow = true;
-    shelfGroup.add(deck);
+    shelfDeckParts.push(placeGeo(new THREE.BoxGeometry(0.56, 0.036, 1.62), 0, sy, 0));
   }
+  const mergedDecks = new THREE.Mesh(mergeStaticGeometries(shelfDeckParts), darkMetalMat);
+  mergedDecks.castShadow = true;
+  mergedDecks.receiveShadow = true;
+  shelfGroup.add(mergedDecks);
 
   // Bottom Deck (y = 0.51): Burlap Coffee Bean Sacks + 5-Gallon Blue Distilled H2O Carboy
   const sackMat1 = new THREE.MeshStandardMaterial({
@@ -497,12 +497,11 @@ export function buildRVRearLabCabin(mats: RearCabinMaterials): THREE.Group {
   rear.add(domeRim, domeGlass, rearLight);
 
   for (const bz of [1.05, 2.05, 3.0]) {
-    const beam = new THREE.Mesh(new THREE.BoxGeometry(2.38, 0.055, 0.07), darkWoodMat);
-    beam.position.set(0, 2.56, bz);
-    rear.add(beam);
+    darkWoodParts.push(placeGeo(new THREE.BoxGeometry(2.38, 0.055, 0.07), 0, 2.56, bz));
   }
+  rear.add(new THREE.Mesh(mergeStaticGeometries(darkWoodParts), darkWoodMat));
 
-  // Warm slatted Venetian-blind desert sunlight bands cast across rear bunk & center rug
+  // Warm slatted Venetian-blind desert sunlight bands cast across rear bunk & center rug (batched -> 1 draw call)
   const slatLightMat = new THREE.MeshBasicMaterial({
     color: 0xffd89b,
     transparent: true,
@@ -512,13 +511,13 @@ export function buildRVRearLabCabin(mats: RearCabinMaterials): THREE.Group {
     polygonOffset: true,
     polygonOffsetFactor: -2,
   });
+  const bandParts: THREE.BufferGeometry[] = [];
   for (let i = 0; i < 5; i++) {
-    const band = new THREE.Mesh(new THREE.PlaneGeometry(0.62, 0.055), slatLightMat);
-    band.rotation.x = -Math.PI / 2;
-    band.position.set(0.02, 0.518, 2.24 + i * 0.14);
-    band.userData.lodTier = 'medium';
-    rear.add(band);
+    bandParts.push(placeGeo(new THREE.PlaneGeometry(0.62, 0.055), 0.02, 0.518, 2.24 + i * 0.14, -Math.PI / 2, 0, 0));
   }
+  const mergedBands = new THREE.Mesh(mergeStaticGeometries(bandParts), slatLightMat);
+  mergedBands.userData.lodTier = 'medium';
+  rear.add(mergedBands);
 
   return rear;
 }

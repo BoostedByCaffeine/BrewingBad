@@ -14,7 +14,7 @@ import type {
 import { IconSpriteSheet } from './ui/IconSprite';
 import { TitleScreen } from './ui/TitleScreen';
 import { HUDController } from './ui/HUDController';
-import { WorldToScreenOverlay } from './ui/WorldToScreenOverlay';
+import { WorldToScreenOverlay, type WorldOverlayController } from './ui/WorldToScreenOverlay';
 import { DialogueOverlay } from './ui/DialogueOverlay';
 import { RecipeWindshield } from './ui/RecipeWindshield';
 import { PantryDrawer } from './ui/PantryDrawer';
@@ -29,6 +29,7 @@ type ActiveModal = 'none' | 'pantry' | 'turf' | 'shop' | 'settings' | 'dev';
 export default function App() {
   const canvasContainerRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<GameEngine | null>(null);
+  const worldOverlayRef = useRef<WorldOverlayController | null>(null);
 
   const [snap, setSnap] = useState<GameSnapshot | null>(null);
   const [bubbles, setBubbles] = useState<ProjectedBubble[]>([]);
@@ -70,6 +71,9 @@ export default function App() {
       },
       onProjections: (nextBubbles) => {
         setBubbles(nextBubbles);
+      },
+      onProjectionTransforms: (nextBubbles) => {
+        worldOverlayRef.current?.updateTransforms(nextBubbles);
       },
       onFloatingTag: (tag) => {
         setFloatingTags((prev) => [...prev.slice(-4), tag]);
@@ -247,7 +251,7 @@ export default function App() {
 
       {snap && snap.phase === 'playing' && (
         <>
-          <WorldToScreenOverlay bubbles={bubbles} floatingTags={floatingTags} />
+          <WorldToScreenOverlay ref={worldOverlayRef} bubbles={bubbles} floatingTags={floatingTags} />
 
           <HUDController
             snap={snap}

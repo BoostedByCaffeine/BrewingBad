@@ -8,9 +8,15 @@ export class EdiblesStation {
   public readonly group = new THREE.Group();
   private sandwichGroup = new THREE.Group();
   private hoodPivot = new THREE.Group();
+  private placedEdibleGroup = new THREE.Group();
+  private placedBrownieMesh!: THREE.Mesh;
+  private placedSandwichMesh!: THREE.Mesh;
   private glowRing: THREE.Mesh;
   private readonly hoodSpring = new SpringDamper1D(64, 7.2, 1.1);
+  private readonly settleSpring = new SpringDamper1D(170, 12.5, 0.08);
   private openTimer = 0;
+  private transferTimer = 0;
+  private hasPlacedEdible = false;
 
   constructor() {
     this.group.name = 'EdiblesStation';
@@ -119,21 +125,44 @@ export class EdiblesStation {
     this.glowRing.position.y = 0.007;
     this.glowRing.visible = false;
 
+    // Placed edible wrapper that arcs out from under the hood & settles with subtle bounce
+    const wrapPad = new THREE.Mesh(new THREE.BoxGeometry(0.088, 0.004, 0.088), parchmentMat);
+    this.placedBrownieMesh = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.03, 0.06), brownieMat);
+    this.placedBrownieMesh.position.y = 0.017;
+    this.placedSandwichMesh = new THREE.Mesh(triGeo, breadMat);
+    this.placedSandwichMesh.scale.set(1.08, 2.2, 1.08);
+    this.placedSandwichMesh.position.y = 0.016;
+    this.placedSandwichMesh.visible = false;
+    this.placedEdibleGroup.add(wrapPad, this.placedBrownieMesh, this.placedSandwichMesh);
+    this.placedEdibleGroup.position.set(-0.08, 0.008, -0.21);
+    this.placedEdibleGroup.visible = false;
+
     const hitBox = new THREE.Mesh(
       new THREE.BoxGeometry(0.3, 0.26, 0.38),
       new THREE.MeshBasicMaterial({ visible: false })
     );
     hitBox.position.y = 0.12;
 
-    this.group.add(this.sandwichGroup, this.hoodPivot, this.glowRing, hitBox);
+    this.group.add(this.sandwichGroup, this.hoodPivot, this.placedEdibleGroup, this.glowRing, hitBox);
   }
 
   setSandwichesUnlocked(unlocked: boolean): void {
     this.sandwichGroup.visible = unlocked;
   }
 
-  triggerServeOpen(): void {
-    this.openTimer = 0.7;
+  triggerServeOpen(kind: 'chili_brownie' | 'crustless_sandwich' = 'chili_brownie'): void {
+    this.openTimer = 0.78;
+    this.transferTimer = 0.46;
+    this.hasPlacedEdible = true;
+    this.placedBrownieMesh.visible = kind === 'chili_brownie';
+    this.placedSandwichMesh.visible = kind === 'crustless_sandwich';
+    this.placedEdibleGroup.visible = true;
+    this.settleSpring.impulse(0.65);
+  }
+
+  clearPlacedEdible(): void {
+    this.hasPlacedEdible = false;
+    this.placedEdibleGroup.visible = false;
   }
 
   setHighlight(active: boolean): void {
@@ -144,8 +173,30 @@ export class EdiblesStation {
     if (this.openTimer > 0) {
       this.openTimer = Math.max(0, this.openTimer - dt);
     }
-    const targetAngle = this.openTimer > 0.12 ? -0.68 : 0;
+    const targetAngle = this.openTimer > 0.14 ? -0.72 : 0;
     this.hoodPivot.rotation.z = this.hoodSpring.step(dt, targetAngle);
+
+    const bounceY = this.settleSpring.step(dt, 0);
+    if (this.hasPlacedEdible) {
+      if (this.transferTimer > 0) {
+        this.transferTimer = Math.max(0, this.transferTimer - dt);
+        const t = 1 - this.transferTimer / 0.46;
+        const ease = 1 - Math.pow(1 - t, 3);
+        const arcY = Math.sin(t * Math.PI) * 0.11;
+        this.placedEdibleGroup.position.set(
+          -0.01 + (-0.08 + 0.01) * ease,
+          0.044 + (0.008 - 0.044) * ease + arcY,
+          -0.02 + (-0.21 + 0.02) * ease
+        );
+        this.placedEdibleGroup.rotation.y = (1 - ease) * 0.45;
+        if (this.transferTimer === 0) {
+          this.settleSpring.impulse(-0.42);
+        }
+      } else {
+        this.placedEdibleGroup.position.set(-0.08, Math.max(0.004, 0.008 + bounceY * 0.35), -0.21);
+        this.placedEdibleGroup.rotation.y = 0;
+      }
+    }
 
     if (this.glowRing.visible) {
       const s = 1 + Math.sin(elapsed * 5) * 0.12;

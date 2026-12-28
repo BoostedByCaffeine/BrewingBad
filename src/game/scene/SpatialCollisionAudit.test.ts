@@ -73,6 +73,8 @@ import { GrinderStation } from '../stations/GrinderStation';
 import { BunsenBoiler } from '../stations/BunsenBoiler';
 import { PipetteRack } from '../stations/PipetteRack';
 import { EdiblesStation } from '../stations/EdiblesStation';
+import { FloorboardStash } from '../stations/FloorboardStash';
+import { BrewActionQueue } from '../core/BrewActionQueue';
 import { NPCSeparationSolver } from '../ai/NPCSeparationSolver';
 import { DEAInspectionManager } from '../systems/DEAInspectionManager';
 import { createGoldLowriderRig } from '../assets/characters/tucoSalamancafe';
@@ -510,3 +512,114 @@ test('Phase 4 Audit: NPCSeparationSolver keeps head-on pedestrians from ghosting
   );
   assert.ok(a.z > 0.5 && b.z < -0.5, 'Head-on NPCs should sidestep cleanly past each other without deadlocking');
 });
+
+test('Phase 1 Audit: BrewActionQueue buffers rapid chained brew steps without snapping or dropping distinct steps', () => {
+  const q = new BrewActionQueue<'grind' | 'pour_transfer' | 'pump_syrup' | 'serve'>(3);
+  q.enqueue('grind', 0.4);
+  q.enqueue('pour_transfer', 0.45);
+  q.enqueue('pump_syrup', 0.35);
+  q.enqueue('serve', 0.4);
+
+  const visited: string[] = [];
+  for (let i = 0; i < 120; i++) {
+    const snap = q.step(0.02);
+    if (snap.active && visited[visited.length - 1] !== snap.kind) {
+      visited.push(snap.kind!);
+    }
+    assert.ok(snap.t >= 0 && snap.t <= 1, 'Progress must stay clamped in [0,1]');
+    assert.ok(snap.envelope >= 0 && snap.envelope <= 1, 'Envelope must stay clamped in [0,1]');
+  }
+  assert.deepEqual(visited, ['grind', 'pour_transfer', 'pump_syrup', 'serve']);
+  assert.equal(q.isBusy(), false, 'Queue should return smoothly to idle after all buffered steps finish');
+});
+
+test('Phase 2 & 5 Audit: FloorboardStash clears cabinets, sits flush on RV floor, animates 3 stages, and RV activity props have zero collisions', () => {
+  setProceduralDetailPreset('HIGH');
+  const rv = new RVInterior();
+  const grinder = new GrinderStation();
+  const bunsen = new BunsenBoiler();
+  const pipette = new PipetteRack();
+  const edibles = new EdiblesStation();
+  const stash = new FloorboardStash();
+
+  rv.group.add(grinder.group, bunsen.group, pipette.milkGroup, pipette.pipetteGroup, edibles.group, stash.group);
+  rv.group.updateWorldMatrix(true, true);
+
+  // 1. FloorboardStash spatial alignment & cabinet clearance audit
+  const stashBox = visibleMeshBox(stash.group);
+  const rightCabinetBox = new THREE.Box3(new THREE.Vector3(0.64, 0.48, -1.23), new THREE.Vector3(1.2, 1.16, 0.49));
+  const frontCabinetBox = new THREE.Box3(new THREE.Vector3(-1.18, 0.48, -1.56), new THREE.Vector3(1.18, 1.16, -0.98));
+
+  assert.equal(
+    boxesOverlap(stashBox, rightCabinetBox, 0.002),
+    false,
+    `FloorboardStash [${stashBox.min.x.toFixed(3)}..${stashBox.max.x.toFixed(3)}] clips into rightCabinet (X>=0.64)`
+  );
+  assert.equal(
+    boxesOverlap(stashBox, frontCabinetBox, 0.002),
+    false,
+    `FloorboardStash [${stashBox.min.z.toFixed(3)}..${stashBox.max.z.toFixed(3)}] clips into frontCabinet (Z<=-0.98)`
+  );
+  assert.ok(stashBox.min.y >= 0.505 && stashBox.min.y <= 0.52, `FloorboardStash base Y=${stashBox.min.y.toFixed(3)} must sit flush on RV floor (0.510)`);
+
+  // HitBox tightly wraps the hatch without oversized overflow into cabinets
+  const hitBoxMesh = stash.group.getObjectByName('FloorboardHitBox') as THREE.Mesh;
+  assert.ok(hitBoxMesh, 'FloorboardHitBox must exist');
+  const hitWorld = worldBox(hitBoxMesh);
+  assert.equal(boxesOverlap(hitWorld, rightCabinetBox, 0.005), false, 'FloorboardHitBox must stay clear of rightCabinet');
+
+  // 2. FloorboardStash 3-stage bottle drop/lift state machine audit
+  const rackEvents: boolean[] = [];
+  stash.setRackBottleCallback((s) => rackEvents.push(s));
+  stash.setStashed(true, true);
+  assert.equal(stash.getAnimStage(), 'opening');
+
+  const stagesSeen = new Set<string>([stash.getAnimStage()]);
+  let t = 0;
+  for (let i = 0; i < 60; i++) {
+    t += 0.025;
+    stash.update(0.025, t);
+    stagesSeen.add(stash.getAnimStage());
+  }
+  assert.ok(stagesSeen.has('opening'), 'Hatch must pass through opening stage');
+  assert.ok(stagesSeen.has('transferring'), 'Hatch must pass through bottle transferring stage');
+  assert.ok(stagesSeen.has('closing'), 'Hatch must pass through closing stage');
+  assert.equal(stash.getAnimStage(), 'idle', 'Hatch must return to idle cleanly');
+  assert.deepEqual(rackEvents, [true], 'Upper rack bottle swap callback must fire cleanly once during stash transfer');
+
+  // 3. Phase 2 interactive RV interior props clear all main brewing stations
+  const benchStations = [
+    { name: 'GrinderStation', box: visibleMeshBox(grinder.group) },
+    { name: 'BunsenBoiler', box: visibleMeshBox(bunsen.group) },
+    { name: 'MilkSteamer', box: visibleMeshBox(pipette.milkGroup) },
+    { name: 'PipetteRack', box: visibleMeshBox(pipette.pipetteGroup) },
+    { name: 'CupOnCounter', box: visibleMeshBox(rv.cupOnCounter) },
+    { name: 'EdiblesStation', box: visibleMeshBox(edibles.group) },
+  ];
+  const activityProps = [
+    { name: 'RVBenchTowel', box: visibleMeshBox(rv.benchTowelGroup) },
+    { name: 'RVCupStack', box: visibleMeshBox(rv.cupStackGroup) },
+    { name: 'RVBeanCanisters', box: visibleMeshBox(rv.canisterShelfGroup) },
+  ];
+  for (const prop of activityProps) {
+    for (const st of benchStations) {
+      assert.equal(
+        boxesOverlap(prop.box, st.box, 0.008),
+        false,
+        `${prop.name} collides with ${st.name}`
+      );
+    }
+  }
+
+  // Verify bench towel spill cleaning & task lamp toggle respond cleanly
+  rv.addBenchSpill(0.45);
+  assert.ok(rv.getBenchSpillLevel() >= 0.4, 'Bench spill should accumulate');
+  rv.triggerTowelWipe();
+  assert.equal(rv.getBenchSpillLevel(), 0, 'Towel wipe should clear counter spills');
+  const lampBefore = rv.isTaskLampOn();
+  assert.equal(rv.toggleTaskLamp(), !lampBefore, 'Task lamp toggle should flip state');
+
+  stash.dispose();
+  rv.dispose();
+});
+

@@ -94,6 +94,7 @@ function createEmptyCup(): CupDraft {
 export interface EngineCallbacks {
   onSnapshot: (snap: GameSnapshot) => void;
   onProjections: (bubbles: ProjectedBubble[]) => void;
+  onProjectionTransforms?: (bubbles: ProjectedBubble[]) => void;
   onFloatingTag: (tag: FloatingTagEvent) => void;
   onBlueJarTrigger: () => void;
 }
@@ -208,6 +209,8 @@ export class GameEngine {
   private blueJarClicks = 0;
   private blueJarLastClick = 0;
   private floatingTagId = 1;
+  private benchCleanBonusActive = false;
+  private lastBubbleSignature = '';
 
   // Camera choreography & shake
   private camPos = new THREE.Vector3(8.4, 3.0, 6.2);
@@ -271,6 +274,9 @@ export class GameEngine {
     this.pipette = new PipetteRack();
     this.edibles = new EdiblesStation();
     this.floorboardStash = new FloorboardStash();
+    this.floorboardStash.setRackBottleCallback((stashed) => {
+      this.pipette.setBlueSyrupStashed(stashed);
+    });
     this.burnerPhone = new BurnerPhone();
     this.rv.group.add(
       this.grinder.group,
@@ -556,6 +562,37 @@ export class GameEngine {
       object: this.streetRunners.clickTargetGroup,
       onClick: () => this.serveStreetRunnerThermos(),
     });
+    // Phase 2 Optional Lightweight RV Interior Activities (non-blocking downtime interactions)
+    this.raycaster.registerTarget({
+      id: 'bench_towel',
+      label: 'Bench Towel (Wipe Counter Spills)',
+      object: this.rv.benchTowelGroup,
+      onClick: () => this.handleBenchTowelWipe(),
+    });
+    this.raycaster.registerTarget({
+      id: 'bunsen_purge',
+      label: 'Bunsen Purge Valve (Vent Pressure)',
+      object: this.bunsen.purgeValveGroup,
+      onClick: () => this.handleBunsenPressurePurge(),
+    });
+    this.raycaster.registerTarget({
+      id: 'cup_stack',
+      label: 'Cup Dispenser (Restock Stack)',
+      object: this.rv.cupStackGroup,
+      onClick: () => this.handleCupStackRestock(),
+    });
+    this.raycaster.registerTarget({
+      id: 'bean_canisters',
+      label: 'Overhead Roast Canisters (Tidy Stock)',
+      object: this.rv.canisterShelfGroup,
+      onClick: () => this.handleCanisterRestock(),
+    });
+    this.raycaster.registerTarget({
+      id: 'task_lamp',
+      label: 'Under-Cabinet Task Lamp (Toggle)',
+      object: this.rv.taskLampGroup,
+      onClick: () => this.handleToggleTaskLamp(),
+    });
 
     this.freeRoam.attach(this.canvas, () => this.phase === 'playing' && !this.modalPauseLock && !this.dialogueModeA);
 
@@ -652,11 +689,13 @@ export class GameEngine {
 
     this.deaManager.setHeatLevel(this.save.deaHeat, clampedStage);
     this.rendererBundle?.pruneShadowCasters(this.scene, preset);
+    this.rendererBundle?.markShadowsDirty();
   }
 
   private syncVisualUnlocks(): void {
     this.edibles.setSandwichesUnlocked(this.save.unlockedItems.includes('crustless_sandwich'));
     this.pipette.setRicinAmonVisible(this.save.unlockedItems.includes('ricin_amon'));
+    this.floorboardStash.setStashed(this.blueSyrupStashed, false);
     this.pipette.setBlueSyrupStashed(this.blueSyrupStashed);
     this.companions3D.syncUnlocked(this.save.companions);
     this.secretCats.syncUnlocked(this.save.companions);
@@ -777,6 +816,9 @@ export class GameEngine {
     this.jesseController.resetShift();
     this.freeRoam.resetToBench(true);
     this.rivalTraffic.resetForStage(this.save.currentStage, true);
+    this.benchCleanBonusActive = false;
+    this.lastBubbleSignature = '';
+    this.edibles.clearPlacedEdible();
     this.rv.updateCupVisual({ hasBean: false, brewed: false, burnt: false, hasMilk: false, reagent: 'none' });
 
     // Spawn first customer promptly so the window feels alive
@@ -832,6 +874,118 @@ export class GameEngine {
       '#F59E0B',
       `Tuning to ${next.name} (${next.bpm} BPM) — yeah, that's the groove!`
     );
+  }
+
+  // === PHASE 2: LIGHTWEIGHT OPTIONAL RV INTERIOR ACTIVITIES ===
+
+  private handleBenchTowelWipe(): void {
+    if (this.phase !== 'playing' || this.modalPauseLock || this.dialogueModeA) return;
+    this.audio.unlock();
+    const hadSpills = this.rv.getBenchSpillLevel() > 0.08;
+    this.rv.triggerTowelWipe();
+    this.walterRig.triggerAction('wipe');
+    this.audio.getSfx()?.playClick();
+    if (hadSpills) {
+      this.benchCleanBonusActive = true;
+      this.showModeBCallout(
+        'Walter Roast',
+        'Spotless Bench',
+        'walter',
+        '#10B981',
+        'Stainless bench wiped clean. Precision sheen ready (+1.5% purity bonus on next clean pour).'
+      );
+    } else {
+      this.showModeBCallout(
+        'Walter Roast',
+        'Lab Hygiene',
+        'walter',
+        '#9CA3AF',
+        'Counter is already spotless — respect the workspace.'
+      );
+    }
+    this.emitSnapshot();
+  }
+
+  private handleBunsenPressurePurge(): void {
+    if (this.phase !== 'playing' || this.modalPauseLock || this.dialogueModeA) return;
+    this.audio.unlock();
+    this.bunsen.triggerPressurePurge();
+    this.walterRig.triggerAction('calibrate');
+    this.particles.emitPurgeSteamJet(-0.43, 1.52, -1.28);
+    this.audio.getSfx()?.playMilkSteam();
+    if (this.boilerDebuffRemaining > 0) {
+      this.boilerDebuffRemaining = Math.max(0, this.boilerDebuffRemaining - 3.5);
+      this.showModeBCallout(
+        'Walter Roast',
+        'Valve Purged',
+        'walter',
+        '#00E5FF',
+        'Purged residual steam pressure — shaved 3.5s off the cracked Bunsen valve recovery!'
+      );
+    } else if (this.boilerActive && this.boilerTempC > 94) {
+      this.boilerTempC = Math.max(88, this.boilerTempC - 2.6);
+      this.showModeBCallout(
+        'Walter Roast',
+        'Thermal Vent',
+        'walter',
+        '#00E5FF',
+        'Vented excess boiler heat (-2.6C) to hold the extraction curve.'
+      );
+    } else {
+      this.showModeBCallout(
+        'Walter Roast',
+        'Gauge Calibrated',
+        'walter',
+        '#10B981',
+        'Purge valve cycled and thermometer calibrated for crisp extraction.'
+      );
+    }
+    this.emitSnapshot();
+  }
+
+  private handleCupStackRestock(): void {
+    if (this.phase !== 'playing' || this.modalPauseLock || this.dialogueModeA) return;
+    this.audio.unlock();
+    this.rv.triggerCupStackRestock();
+    this.walterRig.triggerAction('restock');
+    this.audio.getSfx()?.playClick();
+    this.showModeBCallout(
+      'Jesse Drinkman',
+      'Cup Dispenser',
+      'jesse',
+      '#F59E0B',
+      'Fresh sleeve of cups loaded on the counter — ready for the rush!'
+    );
+  }
+
+  private handleCanisterRestock(): void {
+    if (this.phase !== 'playing' || this.modalPauseLock || this.dialogueModeA) return;
+    this.audio.unlock();
+    this.rv.triggerCanisterRestock();
+    this.walterRig.triggerAction('restock');
+    this.audio.getSfx()?.playGrind();
+    this.showModeBCallout(
+      'Walter Roast',
+      'Roast Canisters',
+      'walter',
+      '#10B981',
+      'Overhead bean canisters inspected and sealed tight against desert dust.'
+    );
+  }
+
+  private handleToggleTaskLamp(): void {
+    if (this.phase !== 'playing' || this.modalPauseLock || this.dialogueModeA) return;
+    this.audio.unlock();
+    const isOn = this.rv.toggleTaskLamp();
+    this.audio.getSfx()?.playClick();
+    this.showModeBCallout(
+      'Walter Roast',
+      'Bench Task Lamp',
+      'walter',
+      isOn ? '#F59E0B' : '#9CA3AF',
+      isOn ? 'Under-cabinet halogen bar switched ON.' : 'Under-cabinet halogen bar switched OFF.'
+    );
+    this.emitSnapshot();
   }
 
   toggleJesseAutoPrep(): void {
@@ -946,8 +1100,8 @@ export class GameEngine {
     if (this.phase !== 'playing' || this.modalPauseLock || this.dialogueModeA) return;
     this.audio.unlock();
     this.blueSyrupStashed = !this.blueSyrupStashed;
+    // 3-stage choreographed animation swaps upper rack bottle visibility cleanly via callback
     this.floorboardStash.setStashed(this.blueSyrupStashed, true);
-    this.pipette.setBlueSyrupStashed(this.blueSyrupStashed);
     this.floorboardStash.setUrgentHighlight(this.deaManager.isActive() && !this.blueSyrupStashed);
     this.audio.getSfx()?.playFloorboardHatch(this.blueSyrupStashed);
     triggerHaptic(22, this.save.settings.hapticsEnabled);
@@ -1110,6 +1264,8 @@ export class GameEngine {
         this.walterRig.triggerAction('steam');
         this.pipette.triggerMilkPulse();
         this.particles.emitMilkSteamPuff();
+        this.particles.emitLiquidDropletArc(0.42, 1.38, -1.16, 0.74, 1.33, -0.74, 0xfff3dc, 12);
+        this.rv.addBenchSpill(0.1);
         this.audio.getSfx()?.playMilkSteam();
       }
     } else if (station === 'pipette') {
@@ -1136,9 +1292,17 @@ export class GameEngine {
       } else {
         this.cup.reagentDrops += 1;
       }
-      this.walterRig.triggerAction('pipette');
+      if (this.selectedReagent === 'blue_syrup') {
+        this.walterRig.triggerAction('pump_syrup');
+        this.particles.emitLiquidDropletArc(0.84, 1.34, -0.84, 0.74, 1.33, -0.74, 0x00e5ff, 14);
+      } else {
+        this.walterRig.triggerAction('sprinkle_reagent');
+        const spiceHex = this.selectedReagent === 'ricin_amon' ? 0xf59e0b : 0xef4444;
+        this.particles.emitSpiceSprinkle(0.74, 1.44, -0.74, spiceHex, 18);
+      }
       this.pipette.triggerDropPulse(this.selectedReagent);
       this.rv.triggerCupDroplet(this.selectedReagent);
+      this.rv.addBenchSpill(0.08);
       this.audio.getSfx()?.playPipetteDrop();
       if (this.cup.reagent === 'blue_syrup') {
         this.customerQueue.triggerCupGlance(0.95);
@@ -1159,7 +1323,7 @@ export class GameEngine {
       this.save.inventory[edibleKey] -= 1;
       this.cup.edible = edibleKey;
       this.walterRig.triggerAction('edible');
-      this.edibles.triggerServeOpen();
+      this.edibles.triggerServeOpen(edibleKey);
       this.audio.getSfx()?.playClick();
       if (edibleKey === 'chili_brownie') {
         this.customerQueue.restorePatience(25);
@@ -1182,7 +1346,7 @@ export class GameEngine {
     if (!this.boilerActive) return;
     this.boilerActive = false;
     this.particles.setBoilerActive(false);
-    this.walterRig.triggerAction('boil');
+    this.walterRig.triggerAction('pour_transfer');
     this.cup.brewed = true;
     this.cup.brewTempC = Math.round(this.boilerTempC * 10) / 10;
     this.cup.burntSludge = this.cup.brewTempC > 100;
@@ -1193,6 +1357,8 @@ export class GameEngine {
     } else {
       this.bunsen.applySloshImpulse(0.45, 0.32);
       this.bunsen.triggerPourArc();
+      this.particles.emitLiquidDropletArc(-0.24, 1.46, -1.24, 0.74, 1.33, -0.74, 0x3b1f0d, 16);
+      this.rv.addBenchSpill(0.14);
       this.customerQueue.triggerCupGlance(0.9);
       const bounds = BalanceEngine.getSweetSpotBounds(this.save.companions);
       if (this.cup.brewTempC >= bounds.min && this.cup.brewTempC <= bounds.max) {
@@ -1221,6 +1387,7 @@ export class GameEngine {
     this.boilerTempC = 72;
     this.particles.setBoilerActive(false);
     this.cup = createEmptyCup();
+    this.edibles.clearPlacedEdible();
     this.rv.updateCupVisual({ hasBean: false, brewed: false, burnt: false, hasMilk: false, reagent: 'none' });
     this.emitSnapshot();
   }
@@ -1266,6 +1433,13 @@ export class GameEngine {
       deaHeat: this.save.deaHeat,
       gothicLatteBuffActive: this.gothicLatteCupsLeft > 0,
     });
+
+    // Apply optional freshly-wiped bench hygiene bonus (+1.5% purity sheen, respects Chili-P 72% cap)
+    if (this.benchCleanBonusActive && !evaluation.isBurntSludge) {
+      const cap = this.cup.reagent === 'chili_p' ? 72.0 : 99.1;
+      evaluation.purity = Math.min(cap, Math.round((evaluation.purity + 1.5) * 10) / 10);
+      this.benchCleanBonusActive = false;
+    }
 
     // Apply stats, Gothic Latte Art buff consumption, Ricin-amon freeze, & persistent DEA Heat
     if (this.gothicLatteCupsLeft > 0 && !evaluation.isBurntSludge) {
@@ -1447,7 +1621,9 @@ export class GameEngine {
           : '#10B981'
     );
 
-    // Reset cup for next brew
+    // Reset cup for next brew + smooth arced cup handoff to serving window
+    this.rv.triggerCupServeTransfer();
+    this.edibles.clearPlacedEdible();
     this.cup = createEmptyCup();
     this.rv.updateCupVisual({ hasBean: false, brewed: false, burnt: false, hasMilk: false, reagent: 'none' });
     this.advanceTutorialIfNeeded('window');
@@ -1521,7 +1697,7 @@ export class GameEngine {
       isBoss: false,
       isRare: false,
       status: 'waiting' as const,
-      stepIcons: ['ico-coffee-bean', 'ico-flask-boiling', 'ico-milk-pitcher'],
+      stepIcons: ['ico-coffee-bean', 'ico-flask', 'ico-milk'],
     };
     const evalRes = BalanceEngine.calculateCup({
       cup: this.cup,
@@ -1533,6 +1709,8 @@ export class GameEngine {
       deaHeat: this.save.deaHeat,
     });
 
+    this.rv.triggerCupServeTransfer();
+    this.edibles.clearPlacedEdible();
     this.cup = createEmptyCup();
     this.rv.updateCupVisual({ hasBean: false, brewed: false, burnt: false, hasMilk: false, reagent: 'none' });
     this.walterRig.triggerAction('serve');
@@ -1584,7 +1762,7 @@ export class GameEngine {
       isBoss: true,
       isRare: false,
       status: 'waiting' as const,
-      stepIcons: ['ico-coffee-bean', 'ico-flask-boiling', 'ico-blue-crystal'],
+      stepIcons: ['ico-coffee-bean', 'ico-flask', 'ico-blue-crystal'],
     };
     const evalRes = BalanceEngine.calculateCup({
       cup: this.cup,
@@ -1597,6 +1775,8 @@ export class GameEngine {
     });
     const hadChili = this.cup.reagent === 'chili_p';
 
+    this.rv.triggerCupServeTransfer();
+    this.edibles.clearPlacedEdible();
     this.cup = createEmptyCup();
     this.rv.updateCupVisual({ hasBean: false, brewed: false, burnt: false, hasMilk: false, reagent: 'none' });
     this.walterRig.triggerAction('serve');
@@ -1700,6 +1880,8 @@ export class GameEngine {
       return;
     }
     const res = this.streetRunners.fillOneThermos();
+    this.rv.triggerCupServeTransfer();
+    this.edibles.clearPlacedEdible();
     this.walterRig.triggerAction('serve');
     this.cup = createEmptyCup();
     this.rv.updateCupVisual({ hasBean: false, brewed: false, burnt: false, hasMilk: false, reagent: 'none' });
@@ -2821,9 +3003,9 @@ export class GameEngine {
     const bubbles = this._bubbleBuffer;
     bubbles.length = 0;
 
-    // 1. Stage 4 Salamancafe Twins Monochrome Icon-Only Dual-Sync Bubbles
+    // 1. Stage 4 Salamancafe Twins: Monochrome Silver Diamond + Icon-Only Dual-Sync Signifier
     if (this.twinsPhase === 'waiting') {
-      const twinIcons = ['ico-coffee-bean', 'ico-flask-boiling', 'ico-blue-crystal'];
+      const twinIcons = ['ico-coffee-bean', 'ico-flask', 'ico-blue-crystal'];
       this.twinsRig.leftHeadPos(this._projVec);
       const pL = this.projectWorldPoint(this._projVec, rect);
       if (pL.visible) {
@@ -2840,7 +3022,12 @@ export class GameEngine {
           badge: this.twinsCupsServed >= 1 ? 'READY' : 'SYNC 1',
           iconOnly: true,
           monochrome: true,
+          isSpecial: true,
+          specialIcon: 'ico-skull',
+          actionPrompt: this.twinsCupsServed >= 1 ? 'CUP 1 LOCKED' : 'SERVE 80%+',
+          actionKey: this.twinsCupsServed >= 1 ? undefined : '5',
           syncTimer: this.twinsCupsServed === 1 ? this.twinsSyncRemaining : undefined,
+          urgencyRatio: this.twinsCupsServed === 0 ? Math.max(0.02, this.twinsWaitPatience / 30) : undefined,
         });
       }
       this.twinsRig.rightHeadPos(this._projVec);
@@ -2856,14 +3043,19 @@ export class GameEngine {
           subtitle: this.twinsCupsServed === 1 ? `${this.twinsSyncRemaining.toFixed(1)}s` : '80%+ PURE',
           accent: '#E2E8F0',
           icons: twinIcons,
-          badge: this.twinsCupsServed === 1 ? `${this.twinsSyncRemaining.toFixed(1)}s` : 'SYNC 2',
+          badge: this.twinsCupsServed === 1 ? `${Math.ceil(this.twinsSyncRemaining)}s` : 'SYNC 2',
           iconOnly: true,
           monochrome: true,
+          isSpecial: true,
+          specialIcon: 'ico-skull',
+          actionPrompt: this.twinsCupsServed === 1 ? 'SYNC CUP 2/2' : 'SERVE 2x 80%+',
+          actionKey: '5',
           syncTimer: this.twinsCupsServed === 1 ? this.twinsSyncRemaining : undefined,
+          urgencyRatio: this.twinsCupsServed === 0 ? Math.max(0.02, this.twinsWaitPatience / 30) : undefined,
         });
       }
     } else if (this.janeVisitRemaining > 0) {
-      // 2. Stage 3 Jane Margo-latte Visit Bubble
+      // 2. Stage 3 Jane Margo-latte: Special Diamond Signifier
       this._projVec.copy(this.janeRig.group.position);
       this._projVec.y += 1.92;
       const pJ = this.projectWorldPoint(this._projVec, rect);
@@ -2875,19 +3067,41 @@ export class GameEngine {
           y: pJ.y,
           visible: true,
           title: 'Jane Margo-latte',
-          subtitle: 'Clean Cup >=65%',
+          subtitle: 'Gothic Pour',
           patience: (this.janeVisitRemaining / 26) * 100,
+          urgencyRatio: Math.max(0.02, this.janeVisitRemaining / 26),
           accent: '#C084FC',
-          icons: ['ico-coffee-bean', 'ico-flask-boiling', 'ico-milk-pitcher'],
+          icons: ['ico-coffee-bean', 'ico-flask', 'ico-milk'],
           badge: `${Math.ceil(this.janeVisitRemaining)}s`,
+          isSpecial: true,
+          specialIcon: 'ico-sparkle',
+          actionPrompt: 'SERVE >=65%',
+          actionKey: '5',
         });
       }
     } else {
-      // 3. Active Customer Head Order Bubble
+      // 3. Active Customer Head Order Bubble (Regular vs Special Boss/Rare Diamond Signifier)
       const cust = this.customerQueue.getActiveSnapshot();
       if (cust && this.customerQueue.getHeadWorldPosition(this._projVec)) {
         const p = this.projectWorldPoint(this._projVec, rect);
         if (p.visible) {
+          const isSpecialCust = cust.isBoss || cust.isRare;
+          let specialIcon: string | undefined;
+          let actionPrompt: string | undefined;
+          let actionKey: string | undefined;
+          if (cust.archetype === 'tuco') {
+            specialIcon = 'ico-bolt';
+            actionPrompt = 'SERVE >=75% · NO CHILI';
+            actionKey = '5';
+          } else if (cust.archetype === 'jolz_duminiki') {
+            specialIcon = 'ico-coffee-bean';
+            actionPrompt = 'SERVE 95%+ CLEAN';
+            actionKey = '5';
+          } else if (cust.isRare) {
+            specialIcon = 'ico-sparkle';
+            actionPrompt = 'SERVE CLEAN POUR';
+            actionKey = '5';
+          }
           bubbles.push({
             id: 'customer-bubble',
             kind: 'customer',
@@ -2900,16 +3114,22 @@ export class GameEngine {
             accent: cust.isBoss ? '#EF4444' : cust.isRare ? '#00E5FF' : '#F59E0B',
             icons: cust.stepIcons,
             badge: cust.forbidsChiliP ? 'NO CHILI-P' : cust.wantsEdible ? '+ EDIBLE' : undefined,
+            isSpecial: isSpecialCust,
+            specialIcon,
+            actionPrompt,
+            actionKey,
           });
         }
       }
     }
 
-    // 4. ASAC Hank Spot Check World Tag
+    // 4. ASAC Hank Spot Check World Tag (Special Diamond Signifier)
     if (this.deaManager.isActive()) {
       this.deaManager.getHankHeadWorldPosition(this._projVec);
       const pH = this.projectWorldPoint(this._projVec, rect);
       if (pH.visible) {
+        const exposed = this.isBlueSyrupExposed();
+        const rem = this.deaManager.getRemainingSec();
         bubbles.push({
           id: 'hank-bubble',
           kind: 'rival',
@@ -2917,14 +3137,18 @@ export class GameEngine {
           y: pH.y,
           visible: true,
           title: 'ASAC Hank',
-          subtitle: this.isBlueSyrupExposed() ? 'STASH BLUE [X]!' : 'Contraband Clear',
-          accent: this.isBlueSyrupExposed() ? '#EF4444' : '#10B981',
-          badge: `${Math.ceil(this.deaManager.getRemainingSec())}s`,
+          accent: exposed ? '#EF4444' : '#10B981',
+          badge: `${Math.ceil(rem)}s`,
+          isSpecial: true,
+          specialIcon: 'ico-shield-warning',
+          actionPrompt: exposed ? 'STASH BLUE SYRUP' : 'CONTRABAND CLEAR',
+          actionKey: exposed ? 'X' : undefined,
+          urgencyRatio: Math.max(0.02, Math.min(1, rem / 16)),
         });
       }
     }
 
-    // 5. Side Express Curb Runner Bubble (directly clickable in 3D!)
+    // 5. Side Express Curb Runner Bubble (Special Diamond Signifier + Direct Click Bike Cue)
     const runner = this.streetRunners.getSnapshot();
     if (runner.active && this.twinsPhase === 'hidden' && this.streetRunners.getHeadWorldPosition(this._projVec)) {
       const p = this.projectWorldPoint(this._projVec, rect);
@@ -2936,14 +3160,41 @@ export class GameEngine {
           y: p.y,
           visible: true,
           title: runner.name,
-          subtitle: `EXPRESS CURB · ${runner.thermosesFilled}/${runner.thermosesNeeded} · CLICK BIKE`,
           accent: '#00E5FF',
           badge: `${runner.timeRemaining}s`,
+          isSpecial: true,
+          specialIcon: 'ico-cup',
+          actionPrompt: `LOAD CUP ${runner.thermosesFilled}/${runner.thermosesNeeded}`,
+          actionKey: 'CLICK BIKE',
+          urgencyRatio: Math.max(0.02, Math.min(1, runner.timeRemaining / 45)),
         });
       }
     }
 
-    // 6. Desert Sprout Easter Egg indicator
+    // 6. Stage 3 Tio Salamancafe Patio Bell Rush Signifier (shown only during active Bell Rush)
+    if (this.save.currentStage === 3 && this.bellRushRemaining > 0 && this.tioRig.group.visible) {
+      this._projVec.copy(this.tioRig.group.position);
+      this._projVec.y += 1.68;
+      const pT = this.projectWorldPoint(this._projVec, rect);
+      if (pT.visible) {
+        bubbles.push({
+          id: 'tio-bell-bubble',
+          kind: 'rival',
+          x: pT.x,
+          y: pT.y,
+          visible: true,
+          title: 'Tio Bell Rush',
+          accent: '#F59E0B',
+          badge: `${Math.ceil(this.bellRushRemaining)}s`,
+          isSpecial: true,
+          specialIcon: 'ico-bell-ringing',
+          actionPrompt: 'CORTADO +50% BOIL',
+          urgencyRatio: Math.max(0.02, this.bellRushRemaining / 12),
+        });
+      }
+    }
+
+    // 7. Desert Sprout Easter Egg Signifier
     if (this.desertSproutActive) {
       this._projVec.copy(this.secretCats.desertSproutGroup.position);
       this._projVec.y += 0.65;
@@ -2956,17 +3207,29 @@ export class GameEngine {
           y: p.y,
           visible: true,
           title: 'Desert Sprout',
-          subtitle: 'Click flower',
           accent: '#00E5FF',
+          isSpecial: true,
+          specialIcon: 'ico-pixelilo-badge',
+          actionPrompt: 'HARVEST SPROUT',
+          actionKey: 'CLICK',
         });
       }
     }
 
-    // Note: Permanent Stage 1 Krazy Cake world bubble intentionally removed per HUD declutter;
-    // live Krazy Line telemetry lives cleanly in the compact top-left card.
-
     const laidOut = resolveBubbleOverlaps(bubbles, rect.width, rect.height);
-    this.callbacks.onProjections(laidOut);
+
+    // Structural-diff optimization: ONLY trigger React reconciliation when bubble content/membership changes.
+    // Continuous 60Hz screen coordinates & urgency bars update directly in DOM via onProjectionTransforms.
+    let sig = '';
+    for (let i = 0; i < laidOut.length; i++) {
+      const b = laidOut[i];
+      sig += `${b.id}|${b.visible ? 1 : 0}|${b.title}|${b.subtitle ?? ''}|${b.badge ?? ''}|${b.accent ?? ''}|${b.actionPrompt ?? ''}|${b.actionKey ?? ''}|${b.isSpecial ? 1 : 0}|${b.specialIcon ?? ''}|${(b.icons ?? []).join(',')};`;
+    }
+    if (sig !== this.lastBubbleSignature) {
+      this.lastBubbleSignature = sig;
+      this.callbacks.onProjections(laidOut);
+    }
+    this.callbacks.onProjectionTransforms?.(laidOut);
   }
 
   private computeActiveThreatBanner(): ThreatBannerSnapshot | null {

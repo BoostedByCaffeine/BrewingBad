@@ -57,6 +57,7 @@ export interface BrewingBadRendererBundle {
   setResolutionScale: (scale: number) => void;
   getResolutionScale: () => number;
   getDrawCalls: () => number;
+  markShadowsDirty: () => void;
   buildEnvironment: (scene: THREE.Scene) => THREE.Texture | null;
   buildStageEnvironment: (
     scene: THREE.Scene,
@@ -313,6 +314,9 @@ export async function createBrewingBadRenderer(
   syncToneMapping(initialPreset);
   renderer.shadowMap.enabled = !isSoftwareGl && presetCfg.shadowsEnabled;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  let trackedSunLight: THREE.DirectionalLight | null = null;
+  let shadowFrameCounter = 0;
+  let shadowRefreshInterval = initialPreset === 'MEDIUM' ? 3 : 2;
   syncPixelRatio();
 
   // Shared live uniforms surviving RenderPipeline preset changes
@@ -468,8 +472,13 @@ export async function createBrewingBadRenderer(
     const shadowsOn = !isSoftwareGl && cfg.shadowsEnabled;
     renderer!.shadowMap.enabled = shadowsOn;
     renderer!.shadowMap.type = preset === 'MEDIUM' ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
+    shadowRefreshInterval = preset === 'MEDIUM' ? 3 : 2;
+    shadowFrameCounter = 0;
     if (sunLight) {
+      trackedSunLight = sunLight;
       sunLight.castShadow = shadowsOn;
+      sunLight.shadow.autoUpdate = false;
+      sunLight.shadow.needsUpdate = true;
       if (shadowsOn && cfg.shadowMapSize > 0) {
         if (sunLight.shadow.mapSize.width !== cfg.shadowMapSize) {
           sunLight.shadow.mapSize.set(cfg.shadowMapSize, cfg.shadowMapSize);
@@ -597,7 +606,20 @@ export async function createBrewingBadRenderer(
     return info?.render?.calls ?? 0;
   };
 
+  const markShadowsDirty = () => {
+    shadowFrameCounter = 0;
+    if (renderer!.shadowMap.enabled && trackedSunLight) {
+      trackedSunLight.shadow.needsUpdate = true;
+    }
+  };
+
   const renderFrame = (targetScene: THREE.Scene, targetCamera: THREE.PerspectiveCamera) => {
+    if (renderer!.shadowMap.enabled && trackedSunLight) {
+      if (shadowFrameCounter % shadowRefreshInterval === 0) {
+        trackedSunLight.shadow.needsUpdate = true;
+      }
+      shadowFrameCounter = (shadowFrameCounter + 1) % 6000;
+    }
     if (renderPipeline && usePipelineForCurrentPreset && !isSoftwareGl) {
       renderPipeline.render();
     } else {
@@ -672,6 +694,7 @@ export async function createBrewingBadRenderer(
     setResolutionScale,
     getResolutionScale,
     getDrawCalls,
+    markShadowsDirty,
     buildEnvironment,
     buildStageEnvironment,
     scheduleNextSoftwareFrame,

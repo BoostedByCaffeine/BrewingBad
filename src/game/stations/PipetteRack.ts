@@ -12,6 +12,10 @@ export class PipetteRack {
   private milkGlowRing: THREE.Mesh;
   private pipetteGlowRing: THREE.Mesh;
   private blueSyrupBottleGroup = new THREE.Group();
+  private syrupPumpHeadGroup = new THREE.Group();
+  private syrupSquirtMesh: THREE.Mesh;
+  private syrupSquirtMat: THREE.MeshStandardMaterial;
+  private chiliBottleGroup = new THREE.Group();
   private ricinAmonBottleGroup = new THREE.Group();
   private wandPivot = new THREE.Group();
   private pitcherPivot = new THREE.Group();
@@ -22,10 +26,15 @@ export class PipetteRack {
   private animatedDropper = new THREE.Group();
   private dropperLiquidMat: THREE.MeshStandardMaterial;
   private readonly wandSpring = new SpringDamper1D(68, 7.5, 0.7);
-  private readonly pitcherTiltSpring = new SpringDamper1D(55, 6.8, 0.8);
+  private readonly pitcherTiltSpring = new SpringDamper1D(55, 6.8, 0.85);
   private readonly pressureSpring = new SpringDamper1D(80, 6.2, 2.2);
+  private readonly pumpSpring = new SpringDamper1D(165, 13.5, 0.045);
+  private readonly shakerSpring = new SpringDamper1D(110, 9.5, 0.35);
   private steamWandPulse = 0;
+  private pitcherFillLevel = 1.0;
   private dropPulse = 0;
+  private pumpPulse = 0;
+  private sprinklePulse = 0;
   private activeDropReagent: ReagentId = 'blue_syrup';
 
   constructor() {
@@ -236,7 +245,8 @@ export class PipetteRack {
     brassTieRod.position.set(0, 0.105, 0.048);
     this.pipetteGroup.add(basePlank, topRail, postL, postR, brassTieRod);
 
-    // Chili-P Red Spice Shaker
+    // Chili-P Red Spice Shaker (grouped for tilt-and-shake sprinkle animation)
+    this.chiliBottleGroup.position.set(-0.125, 0, 0);
     const chiliGlass = new THREE.Mesh(
       new THREE.CylinderGeometry(0.032, 0.035, 0.16, 14),
       new THREE.MeshStandardMaterial({
@@ -246,16 +256,17 @@ export class PipetteRack {
         roughness: 0.42,
       })
     );
-    chiliGlass.position.set(-0.125, 0.1, 0);
+    chiliGlass.position.set(0, 0.1, 0);
     const chiliCap = new THREE.Mesh(new THREE.CylinderGeometry(0.033, 0.033, 0.032, 14), chromeMat);
-    chiliCap.position.set(-0.125, 0.195, 0);
+    chiliCap.position.set(0, 0.195, 0);
     const chiliLabel = new THREE.Mesh(
       new THREE.CylinderGeometry(0.0345, 0.0355, 0.055, 14),
       new THREE.MeshStandardMaterial({ color: 0xf4ebd0, roughness: 0.78 })
     );
-    chiliLabel.position.set(-0.125, 0.095, 0);
+    chiliLabel.position.set(0, 0.095, 0);
+    this.chiliBottleGroup.add(chiliGlass, chiliCap, chiliLabel);
 
-    // TSL Emissive Blue Crysta-Syrup Reagent Bottle + Dropper Bulb
+    // TSL Emissive Blue Crysta-Syrup Reagent Bottle + Spring-Loaded Syrup Pump Head + Squirt Jet
     const blueSyrupMat = new THREE.MeshPhysicalNodeMaterial({ roughness: 0.1, clearcoat: 1.0 });
     const swirl = oscSine(time.mul(3.4).add(positionLocal.y.mul(28.0)));
     const cyanColor = mix(color(0x0088cc), color(0x00e5ff), swirl);
@@ -266,12 +277,41 @@ export class PipetteRack {
     blueVial.position.set(-0.015, 0.105, 0);
     const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.022, 12), darkMat);
     collar.position.set(-0.015, 0.196, 0);
-    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.022, 12, 10), darkMat);
-    bulb.scale.set(0.9, 1.35, 0.9);
-    bulb.position.set(-0.015, 0.224, 0);
-    this.blueSyrupBottleGroup.add(blueVial, collar, bulb);
 
-    // Amber Ricin-amon Dust Apothecary Bottle
+    // Articulated syrup pump plunger & curved spout (depresses & rebounds on pump stroke!)
+    this.syrupPumpHeadGroup.position.set(-0.015, 0.214, 0);
+    const pumpStem = new THREE.Mesh(new THREE.CylinderGeometry(0.007, 0.007, 0.034, 10), chromeMat);
+    pumpStem.position.y = 0.008;
+    const pumpCap = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.016, 0.014, 12), darkMat);
+    pumpCap.position.y = 0.028;
+    const spoutCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, 0.026, 0),
+      new THREE.Vector3(0.018, 0.03, 0.016),
+      new THREE.Vector3(0.036, 0.016, 0.032),
+    ]);
+    const pumpSpout = new THREE.Mesh(new THREE.TubeGeometry(spoutCurve, 10, 0.004, 6, false), chromeMat);
+    this.syrupPumpHeadGroup.add(pumpStem, pumpCap, pumpSpout);
+
+    // Synchronized arcing syrup squirt stream from nozzle toward active cup
+    const squirtCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0.021, 0.228, 0.032),
+      new THREE.Vector3(0.14, 0.185, 0.11),
+      new THREE.Vector3(0.28, 0.075, 0.17),
+    ]);
+    this.syrupSquirtMat = new THREE.MeshStandardMaterial({
+      color: 0x00e5ff,
+      emissive: 0x00e5ff,
+      emissiveIntensity: 2.2,
+      roughness: 0.12,
+      transparent: true,
+      opacity: 0.92,
+    });
+    this.syrupSquirtMesh = new THREE.Mesh(new THREE.TubeGeometry(squirtCurve, 12, 0.0042, 6, false), this.syrupSquirtMat);
+    this.syrupSquirtMesh.visible = false;
+    this.blueSyrupBottleGroup.add(blueVial, collar, this.syrupPumpHeadGroup, this.syrupSquirtMesh);
+
+    // Amber Ricin-amon Dust Apothecary Bottle (pivoted at own center for sprinkle shake)
+    this.ricinAmonBottleGroup.position.set(0.09, 0, 0);
     const ricinMat = new THREE.MeshStandardMaterial({
       color: 0xd97706,
       emissive: 0x92400e,
@@ -279,14 +319,14 @@ export class PipetteRack {
       roughness: 0.34,
     });
     const ricinJar = new THREE.Mesh(new THREE.CylinderGeometry(0.031, 0.034, 0.155, 14), ricinMat);
-    ricinJar.position.set(0.09, 0.098, 0);
+    ricinJar.position.set(0, 0.098, 0);
     const ricinStopper = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.02, 0.03, 10), brassMat);
-    ricinStopper.position.set(0.09, 0.188, 0);
+    ricinStopper.position.set(0, 0.188, 0);
     const ricinBand = new THREE.Mesh(
       new THREE.CylinderGeometry(0.0335, 0.034, 0.044, 14),
       new THREE.MeshStandardMaterial({ color: 0x1e1915, roughness: 0.72 })
     );
-    ricinBand.position.set(0.09, 0.096, 0);
+    ricinBand.position.set(0, 0.096, 0);
     this.ricinAmonBottleGroup.add(ricinJar, ricinStopper, ricinBand);
 
     // Borosilicate test tube
@@ -339,9 +379,7 @@ export class PipetteRack {
     );
     pipHit.position.y = 0.15;
     this.pipetteGroup.add(
-      chiliGlass,
-      chiliCap,
-      chiliLabel,
+      this.chiliBottleGroup,
       this.blueSyrupBottleGroup,
       this.ricinAmonBottleGroup,
       labTube1,
@@ -352,16 +390,28 @@ export class PipetteRack {
   }
 
   triggerMilkPulse(): void {
-    this.steamWandPulse = 0.85;
-    this.pressureSpring.impulse(-4.5);
+    this.steamWandPulse = 0.92;
+    this.pitcherFillLevel = 1.0;
+    this.pressureSpring.impulse(-4.8);
   }
 
   triggerDropPulse(reagent: ReagentId = 'blue_syrup'): void {
-    this.dropPulse = 0.55;
     this.activeDropReagent = reagent;
     const hex = reagent === 'blue_syrup' ? 0x00e5ff : reagent === 'ricin_amon' ? 0xf59e0b : 0xef4444;
     this.dropperLiquidMat.color.setHex(hex);
     this.dropperLiquidMat.emissive.setHex(hex);
+
+    if (reagent === 'blue_syrup') {
+      // Dedicated pump stroke + squirt jet
+      this.pumpPulse = 0.46;
+      this.pumpSpring.impulse(-0.62);
+      this.dropPulse = 0.48;
+    } else {
+      // Dedicated shaker lift + tilt-sprinkle
+      this.sprinklePulse = 0.56;
+      this.shakerSpring.impulse(3.2);
+      this.dropPulse = 0.45;
+    }
   }
 
   setMilkHighlight(active: boolean): void {
@@ -381,41 +431,92 @@ export class PipetteRack {
   }
 
   update(dt: number, elapsed: number): void {
-    // Steaming wand swivel + pitcher tilt + pressure gauge spike + milk pour ribbon
+    // Steaming wand swivel + arced pitcher tilt + synced emptying foam level + milk pour ribbon
     const steaming = this.steamWandPulse > 0;
-    const pouringPhase = this.steamWandPulse > 0 && this.steamWandPulse < 0.42;
+    const pouringPhase = this.steamWandPulse > 0 && this.steamWandPulse < 0.48;
     if (steaming) {
       this.steamWandPulse = Math.max(0, this.steamWandPulse - dt);
     }
 
-    const wandTarget = steaming && !pouringPhase ? 0.24 : 0;
+    const wandTarget = steaming && !pouringPhase ? 0.26 : 0;
     this.wandPivot.rotation.x = this.wandSpring.step(dt, wandTarget);
 
-    const pitcherTiltTarget = pouringPhase ? -0.48 : 0;
+    const pitcherTiltTarget = pouringPhase ? -0.58 : 0;
     const tilt = this.pitcherTiltSpring.step(dt, pitcherTiltTarget);
     this.pitcherPivot.rotation.z = tilt;
-    this.pitcherPivot.position.y = 0.08 + Math.abs(tilt) * 0.085;
-    this.pitcherFoamMesh.position.y = 0.036 + (steaming ? 0.018 : 0);
-    this.pitcherFoamMesh.rotation.y += dt * (steaming ? 5.5 : 0.4);
+    this.pitcherPivot.position.x = 0.075 + Math.abs(tilt) * 0.075;
+    this.pitcherPivot.position.y = 0.08 + Math.abs(tilt) * 0.095;
+    this.pitcherPivot.position.z = 0.152 + Math.abs(tilt) * 0.045;
+
+    // Source pitcher visibly empties during pour arc and smoothly replenishes back to idle
+    const fillTarget = pouringPhase ? 0.24 : 1.0;
+    const fillRate = pouringPhase ? 3.8 : 2.1;
+    this.pitcherFillLevel += (fillTarget - this.pitcherFillLevel) * (1 - Math.exp(-fillRate * dt));
+    this.pitcherFoamMesh.position.y = -0.022 + this.pitcherFillLevel * 0.062 + (steaming && !pouringPhase ? 0.012 : 0);
+    const foamScale = 0.86 + this.pitcherFillLevel * 0.14;
+    this.pitcherFoamMesh.scale.set(foamScale, 1, foamScale);
+    this.pitcherFoamMesh.rotation.y += dt * (steaming ? 5.8 : 0.4);
 
     this.milkPourRibbon.visible = pouringPhase;
     if (pouringPhase) {
       const s = 0.85 + Math.sin(elapsed * 34) * 0.15;
       this.milkPourRibbon.scale.set(s, 1, s);
-      this.milkPourMat.opacity = Math.min(0.92, (this.steamWandPulse / 0.16) * 0.92);
+      this.milkPourMat.opacity = Math.min(0.92, (this.steamWandPulse / 0.18) * 0.92);
     }
 
     const pressureTarget = steaming ? -1.4 : 0.7;
     this.pressureNeedlePivot.rotation.z = this.pressureSpring.step(dt, pressureTarget);
 
+    // Syrup pump depress/rebound + synchronized liquid squirt jet
+    if (this.pumpPulse > 0) {
+      this.pumpPulse = Math.max(0, this.pumpPulse - dt);
+    }
+    const pumpTarget = this.pumpPulse > 0.24 ? -0.022 : 0;
+    const pumpOffset = this.pumpSpring.step(dt, pumpTarget);
+    this.syrupPumpHeadGroup.position.y = 0.214 + pumpOffset;
+
+    const squirtActive = this.pumpPulse > 0.1 && this.pumpPulse < 0.42;
+    this.syrupSquirtMesh.visible = squirtActive && this.blueSyrupBottleGroup.visible;
+    if (this.syrupSquirtMesh.visible) {
+      const jetPulse = 0.75 + Math.sin(elapsed * 48) * 0.25;
+      this.syrupSquirtMesh.scale.set(1, jetPulse, jetPulse);
+      this.syrupSquirtMat.opacity = Math.min(0.95, (this.pumpPulse / 0.22) * 0.95);
+    }
+
+    // Dry reagent shaker lift + tilt-and-shake sprinkle choreography
+    if (this.sprinklePulse > 0) {
+      this.sprinklePulse = Math.max(0, this.sprinklePulse - dt);
+      const t = 1 - this.sprinklePulse / 0.56;
+      const lift = Math.sin(t * Math.PI);
+      const shake = Math.sin(t * Math.PI * 6) * 0.22 * lift;
+      const targetBottle = this.activeDropReagent === 'ricin_amon' ? this.ricinAmonBottleGroup : this.chiliBottleGroup;
+      const baseX = this.activeDropReagent === 'ricin_amon' ? 0.09 : -0.125;
+      targetBottle.position.set(baseX + lift * 0.04, lift * 0.095, lift * 0.075);
+      targetBottle.rotation.set(lift * 0.65 + shake, 0, -lift * 0.35 + shake);
+    } else {
+      const settleK = 1 - Math.exp(-14 * dt);
+      this.chiliBottleGroup.position.x += (-0.125 - this.chiliBottleGroup.position.x) * settleK;
+      this.chiliBottleGroup.position.y += (0 - this.chiliBottleGroup.position.y) * settleK;
+      this.chiliBottleGroup.position.z += (0 - this.chiliBottleGroup.position.z) * settleK;
+      this.chiliBottleGroup.rotation.x += (0 - this.chiliBottleGroup.rotation.x) * settleK;
+      this.chiliBottleGroup.rotation.z += (0 - this.chiliBottleGroup.rotation.z) * settleK;
+
+      this.ricinAmonBottleGroup.position.x += (0.09 - this.ricinAmonBottleGroup.position.x) * settleK;
+      this.ricinAmonBottleGroup.position.y += (0 - this.ricinAmonBottleGroup.position.y) * settleK;
+      this.ricinAmonBottleGroup.position.z += (0 - this.ricinAmonBottleGroup.position.z) * settleK;
+      this.ricinAmonBottleGroup.rotation.x += (0 - this.ricinAmonBottleGroup.rotation.x) * settleK;
+      this.ricinAmonBottleGroup.rotation.z += (0 - this.ricinAmonBottleGroup.rotation.z) * settleK;
+    }
+    this.shakerSpring.step(dt, 0);
+
     // Animated lifting glass pipette dropper arc
     if (this.dropPulse > 0) {
       this.dropPulse = Math.max(0, this.dropPulse - dt);
-      const t = 1 - this.dropPulse / 0.55; // 0 -> 1
+      const t = 1 - this.dropPulse / 0.48;
       const arc = Math.sin(t * Math.PI);
       const baseX = this.activeDropReagent === 'chili_p' ? -0.125 : this.activeDropReagent === 'ricin_amon' ? 0.09 : -0.015;
-      this.animatedDropper.visible = true;
-      this.animatedDropper.position.set(baseX + arc * 0.14, 0.24 + arc * 0.14, arc * 0.12);
+      this.animatedDropper.visible = this.activeDropReagent === 'blue_syrup';
+      this.animatedDropper.position.set(baseX + arc * 0.14, 0.24 + arc * 0.12, arc * 0.12);
       this.animatedDropper.rotation.z = -arc * 0.28;
     } else {
       this.animatedDropper.visible = false;

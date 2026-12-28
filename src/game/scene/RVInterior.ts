@@ -21,6 +21,10 @@ export class RVInterior {
   public readonly cupOnCounter = new THREE.Group();
   public readonly ceilingFanGroup = new THREE.Group();
   public readonly cabInteractGroup = new THREE.Group();
+  public readonly benchTowelGroup = new THREE.Group();
+  public readonly cupStackGroup = new THREE.Group();
+  public readonly canisterShelfGroup = new THREE.Group();
+  public readonly taskLampGroup = new THREE.Group();
   public readonly charmPivot = new THREE.Group();
   public readonly valancePivot = new THREE.Group();
   public readonly rearHazmatHookRef: { group: THREE.Group | null } = { group: null };
@@ -32,6 +36,10 @@ export class RVInterior {
   private fanSpinVel = 7.8;
   private interiorLight: THREE.PointLight;
   private benchTaskLight: THREE.PointLight;
+  private taskLampTubeMat!: THREE.MeshStandardMaterial;
+  private taskLampTogglePivot = new THREE.Group();
+  private taskLampOn = true;
+  private taskLampQualityIntensity = 1.25;
   private blueCremaLight: THREE.PointLight;
   private blueCremaActive = false;
   private practicalLightsHigh = true;
@@ -43,8 +51,26 @@ export class RVInterior {
   private cupDropMesh: THREE.Mesh;
   private cupRippleMat: THREE.MeshStandardMaterial;
   private cupRippleMesh: THREE.Mesh;
+  private servingGhostCup = new THREE.Group();
+  private servingGhostTimer = 0;
   private cupDropTime = -1;
   private cupRippleTime = -1;
+  private cupFillLevel = 0;
+  private cupTargetFill = 0;
+  private cupFoamLevel = 0;
+  private cupTargetFoam = 0;
+  private readonly cupTargetColor = new THREE.Color(0x3e2212);
+  private readonly cupTargetEmissive = new THREE.Color(0x000000);
+  private cupTargetEmissiveIntensity = 0;
+  private benchSpillMeshes: THREE.Mesh[] = [];
+  private benchSpillMats: THREE.MeshStandardMaterial[] = [];
+  private benchSpillLevel = 0.25;
+  private towelWipeTimer = 0;
+  private cupStackBounceTimer = 0;
+  private canisterRestockTimer = 0;
+  private stackedCupMeshes: THREE.Mesh[] = [];
+  private canisterGroups: THREE.Group[] = [];
+  private stereoDetentTimer = 0;
   private windowGlowRing: THREE.Mesh;
   private stereoBpm = 116;
 
@@ -53,6 +79,10 @@ export class RVInterior {
   private readonly charmSpringZ = new SpringDamper1D(24, 2.0, 0.55);
   private readonly valanceSpring = new SpringDamper1D(32, 3.4, 0.35);
   private readonly hazmatSpring = new SpringDamper1D(16, 2.4, 0.28);
+  private readonly cupSettleSpring = new SpringDamper1D(165, 13.5, 0.06);
+  private readonly cupStackSpring = new SpringDamper1D(140, 11.0, 0.08);
+  private readonly canisterSpring = new SpringDamper1D(130, 10.5, 0.08);
+  private readonly taskSwitchSpring = new SpringDamper1D(160, 12.0, 0.8);
   private readonly cupSlosh = new LiquidSloshSolver2D(44, 5.2, 0.2);
 
   constructor() {
@@ -820,29 +850,80 @@ export class RVInterior {
     rightTop.receiveShadow = true;
     this.group.add(rightCabinet, rightTop);
 
-    // Tactile Bench Micro-Props (trimmed on MEDIUM/LOW via lodTier)
+    // Tactile Bench Micro-Props & Optional Phase 2 Interactive RV Activities
     const cupStackMat = new THREE.MeshStandardMaterial({ color: 0xf2efe8, roughness: 0.55 });
     const sleeveMat = new THREE.MeshStandardMaterial({ color: 0x0b5d34, roughness: 0.78 });
+    this.cupStackGroup.name = 'RVCupStack';
+    this.cupStackGroup.position.set(0.84, 1.188, 0.34);
     for (let c = 0; c < 4; c++) {
       const stackedCup = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.036, 0.09, 14), cupStackMat);
-      stackedCup.position.set(0.84, 1.23 + c * 0.022, 0.34);
+      stackedCup.position.set(0, 0.045 + c * 0.022, 0);
       if (c >= 2) stackedCup.userData.lodTier = 'high';
-      this.group.add(stackedCup);
+      this.stackedCupMeshes.push(stackedCup);
+      this.cupStackGroup.add(stackedCup);
     }
+    const cupStackHit = new THREE.Mesh(
+      new THREE.BoxGeometry(0.16, 0.24, 0.16),
+      new THREE.MeshBasicMaterial({ visible: false })
+    );
+    cupStackHit.position.y = 0.1;
+    this.cupStackGroup.add(cupStackHit);
+    this.group.add(this.cupStackGroup);
+
     const tamperBase = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.014, 14), chromeMat);
     tamperBase.position.set(-0.62, 1.195, -1.06);
     tamperBase.userData.lodTier = 'medium';
     const tamperHandle = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.012, 0.068, 12), darkWoodMat);
     tamperHandle.position.set(-0.62, 1.235, -1.06);
     tamperHandle.userData.lodTier = 'medium';
-    const towel = new THREE.Mesh(
-      new THREE.BoxGeometry(0.16, 0.012, 0.12),
-      new THREE.MeshStandardMaterial({ color: 0x263238, roughness: 0.92 })
+
+    // Interactive Bench Microfiber Towel (seated cleanly on right serving bench clear of all stations)
+    this.benchTowelGroup.name = 'RVBenchTowel';
+    this.benchTowelGroup.position.set(0.84, 1.193, 0.24);
+    this.benchTowelGroup.rotation.y = -0.18;
+    const towelMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(0.16, 0.014, 0.12),
+      new THREE.MeshStandardMaterial({ color: 0x263238, roughness: 0.9 })
     );
-    towel.position.set(-0.02, 1.193, -1.03);
-    towel.rotation.y = 0.22;
-    towel.userData.lodTier = 'high';
-    this.group.add(tamperBase, tamperHandle, towel);
+    const towelStripe = new THREE.Mesh(
+      new THREE.BoxGeometry(0.162, 0.015, 0.022),
+      new THREE.MeshStandardMaterial({ color: 0x10b981, roughness: 0.85 })
+    );
+    towelStripe.position.z = 0.032;
+    const towelHit = new THREE.Mesh(
+      new THREE.BoxGeometry(0.24, 0.1, 0.2),
+      new THREE.MeshBasicMaterial({ visible: false })
+    );
+    towelHit.position.y = 0.03;
+    this.benchTowelGroup.add(towelMesh, towelStripe, towelHit);
+
+    // Dynamic glossy coffee/syrup counter spills (accumulate subtly on pours, cleared by wiping towel!)
+    const spillSpecs: [number, number, number, number][] = [
+      [-0.46, -1.08, 0.048, 0x3b2010],
+      [0.14, -1.06, 0.052, 0x452614],
+      [0.72, -0.94, 0.044, 0x0ea5e9],
+    ];
+    for (const [sx, sz, rad, hex] of spillSpecs) {
+      const sMat = new THREE.MeshStandardMaterial({
+        color: hex,
+        roughness: 0.14,
+        metalness: 0.08,
+        transparent: true,
+        opacity: 0.18,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      });
+      const spill = new THREE.Mesh(new THREE.CircleGeometry(rad, 16), sMat);
+      spill.rotation.x = -Math.PI / 2;
+      spill.position.set(sx, 1.191, sz);
+      this.benchSpillMeshes.push(spill);
+      this.benchSpillMats.push(sMat);
+      this.group.add(spill);
+    }
+
+    this.group.add(tamperBase, tamperHandle, this.benchTowelGroup);
 
     // Left-Wall Corkboard with [Br] [Ba] Formula Card
     const corkCanvas = document.createElement('canvas');
@@ -902,17 +983,33 @@ export class RVInterior {
     }
     this.group.add(overCab, overShelf);
 
-    // Under-Cabinet Warm LED Task Light Bar + Magnetic Tool Strip + Clipboard + Backsplash Power Cord
+    // Interactive Under-Cabinet Warm LED Task Light Bar + Toggle Switch
+    this.taskLampGroup.name = 'RVTaskLamp';
+    this.taskLampGroup.position.set(-0.9, 1.954, -1.16);
     const taskHousing = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.022, 1.22), darkMetalMat);
-    taskHousing.position.set(-0.9, 1.954, -1.16);
-    const taskTube = new THREE.Mesh(
-      new THREE.BoxGeometry(0.04, 0.012, 1.16),
-      new THREE.MeshStandardMaterial({ color: 0xfff3dc, emissive: 0xffe0ad, emissiveIntensity: 1.45 })
+    this.taskLampTubeMat = new THREE.MeshStandardMaterial({
+      color: 0xfff3dc,
+      emissive: 0xffe0ad,
+      emissiveIntensity: 1.45,
+    });
+    const taskTube = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.012, 1.16), this.taskLampTubeMat);
+    taskTube.position.y = -0.008;
+    this.taskLampTogglePivot.position.set(0.032, -0.006, 0.52);
+    const switchBat = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.005, 0.004, 0.028, 8),
+      new THREE.MeshStandardMaterial({ color: 0xc89a48, roughness: 0.28, metalness: 0.88 })
     );
-    taskTube.position.set(-0.9, 1.946, -1.16);
+    switchBat.position.y = -0.012;
+    this.taskLampTogglePivot.add(switchBat);
+    const taskHit = new THREE.Mesh(
+      new THREE.BoxGeometry(0.16, 0.12, 1.26),
+      new THREE.MeshBasicMaterial({ visible: false })
+    );
+    taskHit.position.y = -0.02;
+    this.taskLampGroup.add(taskHousing, taskTube, this.taskLampTogglePivot, taskHit);
     this.benchTaskLight = new THREE.PointLight(0xffe7c2, 1.25, 3.2, 1.7);
     this.benchTaskLight.position.set(-0.36, 1.92, -1.16);
-    this.group.add(taskHousing, taskTube, this.benchTaskLight);
+    this.group.add(this.taskLampGroup, this.benchTaskLight);
 
     // Left-wall stainless magnetic tool strip + hanging forceps/spatula & lab clipboard
     const magBar = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.038, 0.44), darkMetalMat);
@@ -938,20 +1035,33 @@ export class RVInterior {
     powerCord.userData.lodTier = 'medium';
     this.group.add(magBar, spatula, forceps, clipBoard, clipPaper, powerCord);
 
-    // Labeled stainless bean canisters seated cleanly on overShelf top (Y = 2.00)
+    // Interactive Labeled Stainless Bean Canisters seated cleanly on overShelf top (Y = 2.00)
+    this.canisterShelfGroup.name = 'RVBeanCanisters';
     const canisterColors = [0x8b4513, 0x0b5d34, 0x0e7490];
     for (let i = 0; i < 3; i++) {
+      const cg = new THREE.Group();
+      cg.position.set(-0.92, 2.0, -1.48 + i * 0.18);
       const can = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.056, 0.16, 16), counterTopMat);
-      can.position.set(-0.92, 2.08, -1.48 + i * 0.18);
+      can.position.y = 0.08;
       const band = new THREE.Mesh(
         new THREE.CylinderGeometry(0.058, 0.058, 0.048, 16),
         new THREE.MeshStandardMaterial({ color: canisterColors[i], roughness: 0.48 })
       );
-      band.position.copy(can.position);
+      band.position.y = 0.08;
       const lid = new THREE.Mesh(new THREE.CylinderGeometry(0.059, 0.059, 0.022, 16), darkMetalMat);
-      lid.position.set(-0.92, 2.171, -1.48 + i * 0.18);
-      this.group.add(can, band, lid);
+      lid.position.y = 0.171;
+      cg.add(can, band, lid);
+      this.canisterGroups.push(cg);
+      this.canisterShelfGroup.add(cg);
     }
+    const canisterHit = new THREE.Mesh(
+      new THREE.BoxGeometry(0.22, 0.24, 0.56),
+      new THREE.MeshBasicMaterial({ visible: false })
+    );
+    canisterHit.position.set(-0.92, 2.1, -1.3);
+    this.canisterShelfGroup.add(canisterHit);
+    this.group.add(this.canisterShelfGroup);
+
     const scoopBowl = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.016, 0.022, 12), chromeMat);
     scoopBowl.position.set(-0.8, 1.2, -1.04);
     const scoopHandle = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.006, 0.012), chromeMat);
@@ -1091,15 +1201,17 @@ export class RVInterior {
       emissiveIntensity: 0,
       roughness: 0.18,
     });
-    this.cupLiquidMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.052, 0.01, 18), this.cupLiquidMat);
-    this.cupLiquidMesh.position.y = 0.135;
+    // Full-depth inner liquid column that rises smoothly from cup bottom to rim during pour/transfer!
+    this.cupLiquidMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.051, 0.04, 0.125, 18), this.cupLiquidMat);
+    this.cupLiquidMesh.position.y = 0.014;
+    this.cupLiquidMesh.scale.set(1, 0.01, 1);
     this.cupLiquidMesh.visible = false;
 
     this.cupFoamMesh = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.053, 0.053, 0.014, 18),
+      new THREE.CylinderGeometry(0.053, 0.052, 0.016, 18),
       new THREE.MeshStandardMaterial({ color: 0xf7ebd9, roughness: 0.55 })
     );
-    this.cupFoamMesh.position.y = 0.139;
+    this.cupFoamMesh.position.y = 0.128;
     this.cupFoamMesh.visible = false;
 
     // Physical falling reagent droplet + expanding surface ripple ring (hidden at rest)
@@ -1139,6 +1251,19 @@ export class RVInterior {
     this.cupOnCounter.visible = false;
     this.group.add(this.cupOnCounter);
 
+    // Arced serve transfer cup gliding smoothly from counter pad to serving window
+    const ghostBody = cupBody.clone();
+    const ghostSleeve = cupSleeve.clone();
+    const ghostLid = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.06, 0.059, 0.016, 18),
+      darkMetalMat
+    );
+    ghostLid.position.y = 0.148;
+    this.servingGhostCup.add(ghostBody, ghostSleeve, ghostLid);
+    this.servingGhostCup.position.set(0.74, 1.188, -0.74);
+    this.servingGhostCup.visible = false;
+    this.group.add(this.servingGhostCup);
+
     // Live Blue Crema practical PointLight over serving cup when Blue Crysta-Syrup is active (HIGH/ULTRA)
     this.blueCremaLight = new THREE.PointLight(0x00e5ff, 0, 1.5, 2.0);
     this.blueCremaLight.position.set(0.72, 1.38, -0.73);
@@ -1168,6 +1293,7 @@ export class RVInterior {
 
   setStereoBpm(bpm: number): void {
     this.stereoBpm = bpm;
+    this.stereoDetentTimer = 0.22;
   }
 
   setFanSpinning(active: boolean): void {
@@ -1178,13 +1304,57 @@ export class RVInterior {
     return this.fanSpinning;
   }
 
+  toggleTaskLamp(): boolean {
+    this.taskLampOn = !this.taskLampOn;
+    this.taskSwitchSpring.impulse(this.taskLampOn ? 6.5 : -6.5);
+    this.benchTaskLight.intensity = this.taskLampOn ? this.taskLampQualityIntensity : 0.18;
+    this.taskLampTubeMat.emissiveIntensity = this.taskLampOn ? 1.45 : 0.12;
+    return this.taskLampOn;
+  }
+
+  isTaskLampOn(): boolean {
+    return this.taskLampOn;
+  }
+
+  addBenchSpill(amount = 0.16): void {
+    this.benchSpillLevel = Math.min(1, this.benchSpillLevel + amount);
+  }
+
+  getBenchSpillLevel(): number {
+    return this.benchSpillLevel;
+  }
+
+  triggerTowelWipe(): number {
+    const cleaned = this.benchSpillLevel;
+    this.towelWipeTimer = 0.72;
+    this.benchSpillLevel = 0;
+    return cleaned;
+  }
+
+  triggerCupStackRestock(): void {
+    this.cupStackBounceTimer = 0.56;
+    this.cupStackSpring.impulse(0.65);
+  }
+
+  triggerCanisterRestock(): void {
+    this.canisterRestockTimer = 0.56;
+    this.canisterSpring.impulse(0.6);
+  }
+
+  triggerCupServeTransfer(): void {
+    this.servingGhostTimer = 0.44;
+    this.servingGhostCup.visible = true;
+    this.servingGhostCup.position.set(0.74, 1.188, -0.74);
+    this.servingGhostCup.rotation.set(0, 0, 0);
+  }
+
   setQualityPreset(preset: GraphicsPreset): void {
     this.practicalLightsHigh = preset === 'HIGH' || preset === 'ULTRA';
     if (!this.practicalLightsHigh) {
       this.blueCremaLight.intensity = 0;
     }
-    // Keep benchTaskLight guaranteed on across all presets for Stage 3/4 dial legibility
-    this.benchTaskLight.intensity = preset === 'LOW' ? 0.95 : 1.25;
+    this.taskLampQualityIntensity = preset === 'LOW' ? 0.95 : 1.25;
+    this.benchTaskLight.intensity = this.taskLampOn ? this.taskLampQualityIntensity : 0.18;
   }
 
   setWindowHighlight(active: boolean): void {
@@ -1204,6 +1374,7 @@ export class RVInterior {
     this.cupDropMesh.visible = true;
     this.cupDropMesh.position.set(0, 0.3, 0);
     this.cupRippleMesh.visible = false;
+    this.cupSettleSpring.impulse(-0.26);
   }
 
   /**
@@ -1226,31 +1397,49 @@ export class RVInterior {
     hasMilk: boolean;
     reagent: 'none' | 'chili_p' | 'blue_syrup' | 'ricin_amon';
   }): void {
+    const wasVisible = this.cupOnCounter.visible;
     this.cupOnCounter.visible = state.hasBean;
-    this.cupLiquidMesh.visible = state.brewed;
-    this.cupFoamMesh.visible = state.brewed && state.hasMilk && state.reagent !== 'blue_syrup';
+    if (state.hasBean && !wasVisible) {
+      this.cupFillLevel = 0;
+      this.cupFoamLevel = 0;
+      this.cupSettleSpring.impulse(0.45);
+    }
+    if (!state.hasBean) {
+      this.cupFillLevel = 0;
+      this.cupFoamLevel = 0;
+    }
+
+    // Smooth target fill height synchronized with pour & reagent steps
+    this.cupTargetFill = !state.brewed
+      ? 0
+      : state.reagent !== 'none'
+        ? 0.96
+        : state.hasMilk
+          ? 0.88
+          : 0.72;
+    this.cupTargetFoam = state.brewed && state.hasMilk && state.reagent !== 'blue_syrup' ? 1 : 0;
     this.blueCremaActive = state.hasBean && state.brewed && !state.burnt && state.reagent === 'blue_syrup';
 
     if (state.burnt) {
-      this.cupLiquidMat.color.setHex(0x1e1610);
-      this.cupLiquidMat.emissive.setHex(0x000000);
-      this.cupLiquidMat.emissiveIntensity = 0;
+      this.cupTargetColor.setHex(0x1e1610);
+      this.cupTargetEmissive.setHex(0x000000);
+      this.cupTargetEmissiveIntensity = 0;
     } else if (state.reagent === 'blue_syrup') {
-      this.cupLiquidMat.color.setHex(0x00e5ff);
-      this.cupLiquidMat.emissive.setHex(0x00e5ff);
-      this.cupLiquidMat.emissiveIntensity = 2.4;
+      this.cupTargetColor.setHex(0x00e5ff);
+      this.cupTargetEmissive.setHex(0x00e5ff);
+      this.cupTargetEmissiveIntensity = 2.4;
     } else if (state.reagent === 'ricin_amon') {
-      this.cupLiquidMat.color.setHex(0xd97706);
-      this.cupLiquidMat.emissive.setHex(0xb45309);
-      this.cupLiquidMat.emissiveIntensity = 1.1;
+      this.cupTargetColor.setHex(0xd97706);
+      this.cupTargetEmissive.setHex(0xb45309);
+      this.cupTargetEmissiveIntensity = 1.1;
     } else if (state.reagent === 'chili_p') {
-      this.cupLiquidMat.color.setHex(0x8c2711);
-      this.cupLiquidMat.emissive.setHex(0x551205);
-      this.cupLiquidMat.emissiveIntensity = 0.5;
+      this.cupTargetColor.setHex(0x8c2711);
+      this.cupTargetEmissive.setHex(0x551205);
+      this.cupTargetEmissiveIntensity = 0.5;
     } else {
-      this.cupLiquidMat.color.setHex(0x3e2212);
-      this.cupLiquidMat.emissive.setHex(0x000000);
-      this.cupLiquidMat.emissiveIntensity = 0;
+      this.cupTargetColor.setHex(0x3e2212);
+      this.cupTargetEmissive.setHex(0x000000);
+      this.cupTargetEmissiveIntensity = 0;
     }
   }
 
@@ -1266,10 +1455,64 @@ export class RVInterior {
     for (let i = 0; i < this.speakerCones.length; i++) {
       this.speakerCones[i].position.z = coneExcursion;
     }
+    if (this.stereoDetentTimer > 0) {
+      this.stereoDetentTimer = Math.max(0, this.stereoDetentTimer - dt);
+      const kick = Math.sin((1 - this.stereoDetentTimer / 0.22) * Math.PI) * 0.012;
+      this.stereoGroup.position.y = 1.52 + kick;
+    } else {
+      this.stereoGroup.position.y = 1.52;
+    }
 
     const targetVel = this.fanSpinning ? 7.8 : 0;
     this.fanSpinVel += (targetVel - this.fanSpinVel) * (1 - Math.exp(-4.5 * dt));
     this.fanBlades.rotation.y += this.fanSpinVel * dt;
+
+    // Task lamp brass switch spring rotation
+    const switchAngle = this.taskSwitchSpring.step(dt, this.taskLampOn ? 0.42 : -0.42);
+    this.taskLampTogglePivot.rotation.z = switchAngle;
+
+    // Interactive bench towel figure-8 wiping pass + dynamic spill opacity
+    if (this.towelWipeTimer > 0) {
+      this.towelWipeTimer = Math.max(0, this.towelWipeTimer - dt);
+      const t = 1 - this.towelWipeTimer / 0.72;
+      const env = Math.sin(t * Math.PI);
+      const sweepX = Math.cos(t * Math.PI * 3) * 0.06 * env;
+      const sweepZ = Math.sin(t * Math.PI * 3) * 0.24 * env;
+      this.benchTowelGroup.position.set(0.84 + sweepX, 1.196 + env * 0.008, 0.24 + sweepZ);
+      this.benchTowelGroup.rotation.y = -0.18 + sweepZ * 0.9;
+    } else {
+      const k = 1 - Math.exp(-12 * dt);
+      this.benchTowelGroup.position.x += (0.84 - this.benchTowelGroup.position.x) * k;
+      this.benchTowelGroup.position.y += (1.193 - this.benchTowelGroup.position.y) * k;
+      this.benchTowelGroup.position.z += (0.24 - this.benchTowelGroup.position.z) * k;
+      this.benchTowelGroup.rotation.y += (-0.18 - this.benchTowelGroup.rotation.y) * k;
+    }
+    const targetSpillAlpha = this.benchSpillLevel * 0.58;
+    for (let i = 0; i < this.benchSpillMats.length; i++) {
+      const m = this.benchSpillMats[i];
+      m.opacity += (targetSpillAlpha - m.opacity) * (1 - Math.exp(-8 * dt));
+      this.benchSpillMeshes[i].visible = m.opacity > 0.015;
+    }
+
+    // Cup stack & overhead canister restock spring settle choreography
+    const stackOff = this.cupStackSpring.step(dt, 0);
+    if (this.cupStackBounceTimer > 0) {
+      this.cupStackBounceTimer = Math.max(0, this.cupStackBounceTimer - dt);
+    }
+    for (let c = 0; c < this.stackedCupMeshes.length; c++) {
+      const hop = Math.max(0, stackOff) * (0.25 + c * 0.24);
+      this.stackedCupMeshes[c].position.y = 0.045 + c * 0.022 + hop;
+    }
+
+    const canOff = this.canisterSpring.step(dt, 0);
+    if (this.canisterRestockTimer > 0) {
+      this.canisterRestockTimer = Math.max(0, this.canisterRestockTimer - dt);
+    }
+    for (let i = 0; i < this.canisterGroups.length; i++) {
+      const lift = Math.max(0, canOff) * (0.35 + (i % 2) * 0.18);
+      this.canisterGroups[i].position.y = 2.0 + lift;
+      this.canisterGroups[i].rotation.z = canOff * (i === 1 ? -0.45 : 0.45);
+    }
 
     // 1. Rearview coffee-bean charm 2-axis spring pendulum (26Hz diesel idle hum + trauma sway)
     const dieselVibe = Math.sin(elapsed * 26.0 * Math.PI * 2) * 0.008;
@@ -1289,26 +1532,54 @@ export class RVInterior {
       this.rearHazmatHookRef.group.rotation.z = this.hazmatSpring.step(dt, suitTarget);
     }
 
-    // 4. Cup 2D liquid meniscus slosh + falling reagent droplet + expanding surface ripple
+    // 4. Cup settle bounce + synchronized liquid rise/color lerp + 2D slosh + droplet/ripple
+    const cupBounceY = this.cupSettleSpring.step(dt, 0);
+    this.cupOnCounter.position.y = 1.188 + Math.max(-0.002, cupBounceY * 0.45);
+
+    const fillRate = this.cupTargetFill > this.cupFillLevel ? 3.8 : 9.0;
+    this.cupFillLevel += (this.cupTargetFill - this.cupFillLevel) * (1 - Math.exp(-fillRate * dt));
+    this.cupFoamLevel += (this.cupTargetFoam - this.cupFoamLevel) * (1 - Math.exp(-4.6 * dt));
+
+    const liqVisible = this.cupFillLevel > 0.025;
+    this.cupLiquidMesh.visible = liqVisible;
+    if (liqVisible) {
+      const fillH = Math.max(0.02, this.cupFillLevel);
+      this.cupLiquidMesh.scale.set(1, fillH, 1);
+      this.cupLiquidMesh.position.y = 0.012 + 0.0625 * fillH;
+      const colorK = 1 - Math.exp(-7.5 * dt);
+      this.cupLiquidMat.color.lerp(this.cupTargetColor, colorK);
+      this.cupLiquidMat.emissive.lerp(this.cupTargetEmissive, colorK);
+      this.cupLiquidMat.emissiveIntensity += (this.cupTargetEmissiveIntensity - this.cupLiquidMat.emissiveIntensity) * colorK;
+    }
+
+    const foamVisible = this.cupFoamLevel > 0.04 && liqVisible;
+    this.cupFoamMesh.visible = foamVisible;
+    if (foamVisible) {
+      this.cupFoamMesh.scale.set(0.85 + 0.15 * this.cupFoamLevel, this.cupFoamLevel, 0.85 + 0.15 * this.cupFoamLevel);
+      this.cupFoamMesh.position.y = 0.014 + 0.125 * this.cupFillLevel + 0.006;
+    }
+
     this.cupSlosh.step(dt, this.blueCremaActive ? 0.35 : 0.08, elapsed);
-    if (this.cupLiquidMesh.visible) {
+    if (liqVisible) {
       this.cupLiquidMesh.rotation.x = this.cupSlosh.tiltZ;
       this.cupLiquidMesh.rotation.z = -this.cupSlosh.tiltX;
     }
-    if (this.cupFoamMesh.visible) {
+    if (foamVisible) {
       this.cupFoamMesh.rotation.x = this.cupSlosh.tiltZ * 0.75;
       this.cupFoamMesh.rotation.z = -this.cupSlosh.tiltX * 0.75;
     }
+
     if (this.cupDropTime >= 0) {
       this.cupDropTime += dt;
       const tDrop = Math.min(1, this.cupDropTime / 0.22);
-      // Gravity-accelerated fall from pipette height (0.30) to liquid meniscus (0.142)
-      this.cupDropMesh.position.y = 0.3 - 0.158 * tDrop * tDrop;
+      const surfaceY = 0.016 + 0.125 * Math.max(0.55, this.cupFillLevel);
+      this.cupDropMesh.position.y = 0.3 - (0.3 - surfaceY) * tDrop * tDrop;
       if (tDrop >= 1) {
         this.cupDropTime = -1;
         this.cupDropMesh.visible = false;
         this.cupRippleTime = 0;
         this.cupRippleMesh.visible = true;
+        this.cupRippleMesh.position.y = surfaceY + 0.004;
         this.cupRippleMesh.scale.set(0.35, 0.35, 1);
         this.cupRippleMat.opacity = 0.9;
         this.cupSlosh.impulse(0.65, 0.45);
@@ -1324,6 +1595,21 @@ export class RVInterior {
         this.cupRippleTime = -1;
         this.cupRippleMesh.visible = false;
       }
+    }
+
+    // Arced serve transfer cup glide from counter pad to window ledge
+    if (this.servingGhostTimer > 0) {
+      this.servingGhostTimer = Math.max(0, this.servingGhostTimer - dt);
+      const t = 1 - this.servingGhostTimer / 0.44;
+      const ease = 1 - Math.pow(1 - t, 3);
+      const liftY = Math.sin(t * Math.PI) * 0.12;
+      this.servingGhostCup.position.set(
+        0.74 + (1.16 - 0.74) * ease,
+        1.188 + liftY + 0.04 * ease,
+        -0.74 + (-0.08 + 0.74) * ease
+      );
+      this.servingGhostCup.rotation.z = -Math.sin(t * Math.PI) * 0.12;
+      this.servingGhostCup.visible = this.servingGhostTimer > 0;
     }
 
     this.blueJarGlow.emissiveIntensity = 1.7 + Math.sin(elapsed * 2.6) * 0.5;

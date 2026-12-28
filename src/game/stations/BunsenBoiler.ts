@@ -54,11 +54,13 @@ function createDialFaceTexture(): THREE.CanvasTexture {
 
 export class BunsenBoiler {
   public readonly group = new THREE.Group();
+  public readonly purgeValveGroup = new THREE.Group();
   private flameOuter: THREE.Mesh;
   private flameInner: THREE.Mesh;
   private flameLight: THREE.PointLight;
   private gauzeMat: THREE.MeshStandardMaterial;
   private gasValveWheel: THREE.Mesh;
+  private purgeLeverPivot = new THREE.Group();
   private liquidMesh: THREE.Mesh;
   private needlePivot: THREE.Group;
   private pourArcMesh: THREE.Mesh;
@@ -70,9 +72,12 @@ export class BunsenBoiler {
   private sloshTiltZ = uniform(0.0);
   private readonly slosh = new LiquidSloshSolver2D(42, 4.4, 0.22);
   private readonly needleSpring = new SpringDamper1D(64, 7.5, 2.5);
+  private readonly purgeLeverSpring = new SpringDamper1D(120, 10.5, 0.9);
   private active = false;
   private tempC = 72;
   private pourTimer = 0;
+  private flaskFillLevel = 1.0;
+  private purgeSteamTimer = 0;
   private valveAngle = 0;
   private practicalLightEnabled = true;
   private readonly cyanColor = new THREE.Color(0x38bdf8);
@@ -286,11 +291,36 @@ export class BunsenBoiler {
     this.glowRing.visible = false;
     this.group.add(this.glowRing);
 
-    const hitBox = new THREE.Mesh(
-      new THREE.BoxGeometry(0.4, 0.62, 0.38),
+    // Interactive Brass Pressure Relief / Calibration Bleed Valve (left retort post, clear of main hitBox)
+    this.purgeValveGroup.name = 'BunsenPurgeValve';
+    this.purgeValveGroup.position.set(-0.152, 0.34, -0.06);
+    const valveBody = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.042, 12), brassMat);
+    valveBody.rotation.z = Math.PI / 2;
+    const valveNozzle = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.011, 0.032, 10), copperMat);
+    valveNozzle.position.set(-0.024, 0.014, 0);
+    valveNozzle.rotation.z = 0.55;
+    this.purgeLeverPivot.position.set(0, 0.022, 0);
+    const leverStem = new THREE.Mesh(new THREE.CylinderGeometry(0.0045, 0.0045, 0.044, 8), brassMat);
+    leverStem.position.y = 0.018;
+    const leverTab = new THREE.Mesh(
+      new THREE.BoxGeometry(0.034, 0.01, 0.014),
+      new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.42 })
+    );
+    leverTab.position.set(-0.012, 0.038, 0);
+    this.purgeLeverPivot.add(leverStem, leverTab);
+    const purgeHit = new THREE.Mesh(
+      new THREE.BoxGeometry(0.11, 0.13, 0.11),
       new THREE.MeshBasicMaterial({ visible: false })
     );
-    hitBox.position.set(0.02, 0.3, 0);
+    purgeHit.position.set(-0.01, 0.02, 0);
+    this.purgeValveGroup.add(valveBody, valveNozzle, this.purgeLeverPivot, purgeHit);
+    this.group.add(this.purgeValveGroup);
+
+    const hitBox = new THREE.Mesh(
+      new THREE.BoxGeometry(0.34, 0.62, 0.38),
+      new THREE.MeshBasicMaterial({ visible: false })
+    );
+    hitBox.position.set(0.05, 0.3, 0);
     this.group.add(hitBox);
   }
 
@@ -306,8 +336,15 @@ export class BunsenBoiler {
   }
 
   triggerPourArc(): void {
-    this.pourTimer = 0.72;
+    this.pourTimer = 0.78;
     this.slosh.impulse(0.6, 0.35);
+  }
+
+  triggerPressurePurge(): void {
+    this.purgeSteamTimer = 0.55;
+    this.purgeLeverSpring.impulse(-8.5);
+    this.needleSpring.impulse(6.8);
+    this.slosh.impulse(-0.55, 0.42);
   }
 
   setState(active: boolean, tempC: number): void {
@@ -334,6 +371,13 @@ export class BunsenBoiler {
     this.gasValveWheel.rotation.x = this.valveAngle;
     this.gauzeMat.emissiveIntensity = this.active ? 0.35 + normTemp * 1.4 : Math.max(0, this.gauzeMat.emissiveIntensity - dt * 1.2);
 
+    // Pressure relief valve spring animation
+    if (this.purgeSteamTimer > 0) {
+      this.purgeSteamTimer = Math.max(0, this.purgeSteamTimer - dt);
+    }
+    const purgeTarget = this.purgeSteamTimer > 0.2 ? -0.68 : 0;
+    this.purgeLeverPivot.rotation.z = this.purgeLeverSpring.step(dt, purgeTarget);
+
     this.slosh.step(dt, this.active ? 0.35 + normTemp * 0.95 : 0.04, elapsed);
     this.sloshTiltX.value = this.slosh.tiltX;
     this.sloshTiltZ.value = this.slosh.tiltZ;
@@ -342,17 +386,25 @@ export class BunsenBoiler {
     this.flameOuter.scale.set(1, flameScale, 1);
     this.flameInner.scale.set(1, flameScale * 0.92, 1);
 
-    // Animated parabolic coffee extraction stream
-    if (this.pourTimer > 0) {
+    // Animated parabolic coffee extraction stream + synced source flask volume depletion!
+    const pouring = this.pourTimer > 0;
+    if (pouring) {
       this.pourTimer = Math.max(0, this.pourTimer - dt);
       this.pourArcMesh.visible = true;
-      const pAlpha = Math.min(1, this.pourTimer / 0.2);
+      const pAlpha = Math.min(1, this.pourTimer / 0.22);
       this.pourArcMat.opacity = 0.92 * pAlpha;
       const wobble = 1 + Math.sin(elapsed * 42) * 0.14;
       this.pourArcMesh.scale.set(wobble, 1, wobble);
     } else {
       this.pourArcMesh.visible = false;
     }
+
+    const targetFill = pouring ? 0.28 : 1.0;
+    const fillRate = pouring ? 3.6 : 1.8;
+    this.flaskFillLevel += (targetFill - this.flaskFillLevel) * (1 - Math.exp(-fillRate * dt));
+    const fy = Math.max(0.24, this.flaskFillLevel);
+    this.liquidMesh.scale.set(1 + (1 - fy) * 0.12, fy, 1 + (1 - fy) * 0.12);
+    this.liquidMesh.position.y = 0.209 + 0.056 * fy;
 
     if (this.practicalLightEnabled) {
       if (this.active) {

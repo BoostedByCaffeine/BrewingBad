@@ -233,6 +233,11 @@ export interface ProjectedBubble {
   iconOnly?: boolean;
   monochrome?: boolean;
   syncTimer?: number;
+  isSpecial?: boolean;
+  specialIcon?: string;
+  actionPrompt?: string;
+  actionKey?: string;
+  urgencyRatio?: number;
 }
 
 export interface GameSnapshot {
