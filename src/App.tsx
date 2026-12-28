@@ -35,6 +35,7 @@ export default function App() {
   const [floatingTags, setFloatingTags] = useState<FloatingTagEvent[]>([]);
   const [activeModal, setActiveModal] = useState<ActiveModal>('none');
   const [recipesOpen, setRecipesOpen] = useState(false);
+  const [consoleCollapsed, setConsoleCollapsed] = useState(false);
   const [hasSave, setHasSave] = useState(() => SaveManager.hasExistingSave());
   const [initError, setInitError] = useState<string | null>(null);
   const [retryTick, setRetryTick] = useState(0);
@@ -178,7 +179,9 @@ export default function App() {
         openModal(activeModalRef.current === 'shop' ? 'none' : 'shop');
       } else if (activeModalRef.current === 'none') {
         if (lower === 'c') engine.toggleCabPeek();
-        else if (lower === 'x') {
+        else if (lower === 'h') {
+          setConsoleCollapsed((prev) => !prev);
+        } else if (lower === 'x') {
           e.preventDefault();
           engine.toggleFloorboardStash();
         } else if (lower === 'b') {
@@ -249,6 +252,8 @@ export default function App() {
           <HUDController
             snap={snap}
             recipesOpen={recipesOpen}
+            consoleCollapsed={consoleCollapsed}
+            onToggleConsoleCollapsed={() => setConsoleCollapsed((prev) => !prev)}
             onUseStation={(st: StationId) => engineRef.current?.useStation(st)}
             onSmartNextStep={() => engineRef.current?.executeSmartNextStep()}
             onSelectIngredient={(kind, val) => engineRef.current?.selectIngredient(kind, val)}

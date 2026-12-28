@@ -45,6 +45,7 @@ import {
 } from './assets/characters/part2Cast';
 import { CustomerQueue } from './ai/CustomerQueue';
 import { JessePartnerController } from './ai/JessePartnerController';
+import { NPCSeparationSolver } from './ai/NPCSeparationSolver';
 import { RivalShopTraffic } from './ai/RivalShopTraffic';
 import { StreetRunners } from './ai/StreetRunners';
 import { AudioEngine } from './audio/AudioEngine';
@@ -130,6 +131,7 @@ export class GameEngine {
   private customerQueue: CustomerQueue;
   private streetRunners: StreetRunners;
   private rivalTraffic: RivalShopTraffic;
+  private separationSolver = new NPCSeparationSolver();
   private freeRoam = new RVFreeRoamController();
   private audio = new AudioEngine();
   private eventDirector = new EventDirector();
@@ -547,6 +549,12 @@ export class GameEngine {
       label: 'RV Burner Flip-Phone [B]',
       object: this.burnerPhone.group,
       onClick: () => this.answerBurnerPhone(),
+    });
+    this.raycaster.registerTarget({
+      id: 'street_runner',
+      label: 'Express Curb Runner (Click Bike to Load Cup)',
+      object: this.streetRunners.clickTargetGroup,
+      onClick: () => this.serveStreetRunnerThermos(),
     });
 
     this.freeRoam.attach(this.canvas, () => this.phase === 'playing' && !this.modalPauseLock && !this.dialogueModeA);
@@ -1129,7 +1137,7 @@ export class GameEngine {
         this.cup.reagentDrops += 1;
       }
       this.walterRig.triggerAction('pipette');
-      this.pipette.triggerDropPulse();
+      this.pipette.triggerDropPulse(this.selectedReagent);
       this.rv.triggerCupDroplet(this.selectedReagent);
       this.audio.getSfx()?.playPipetteDrop();
       if (this.cup.reagent === 'blue_syrup') {
@@ -1151,6 +1159,7 @@ export class GameEngine {
       this.save.inventory[edibleKey] -= 1;
       this.cup.edible = edibleKey;
       this.walterRig.triggerAction('edible');
+      this.edibles.triggerServeOpen();
       this.audio.getSfx()?.playClick();
       if (edibleKey === 'chili_brownie') {
         this.customerQueue.restorePatience(25);
@@ -1183,6 +1192,7 @@ export class GameEngine {
       this.showModeBCallout('Walter Roast', 'Overheated', 'walter', '#EF4444', 'Exceeded 100C — Brown Sludge! Hit Dump Cup and start clean.');
     } else {
       this.bunsen.applySloshImpulse(0.45, 0.32);
+      this.bunsen.triggerPourArc();
       this.customerQueue.triggerCupGlance(0.9);
       const bounds = BalanceEngine.getSweetSpotBounds(this.save.companions);
       if (this.cup.brewTempC >= bounds.min && this.cup.brewTempC <= bounds.max) {
@@ -1680,10 +1690,17 @@ export class GameEngine {
   serveStreetRunnerThermos(): void {
     if (!this.streetRunners.isActive()) return;
     if (!this.cup.brewed || this.cup.burntSludge) {
-      this.showModeBCallout('Jesse Drinkman', 'Runner Order', 'jesse', '#F59E0B', 'Brew a fresh cup first [1 -> 2], then fill the runner thermos!');
+      this.showModeBCallout(
+        'Jesse Drinkman',
+        'Express Curb',
+        'jesse',
+        '#F59E0B',
+        'Brew a fresh cup first [1 -> 2], then click the bike at the Side Express Curb!'
+      );
       return;
     }
     const res = this.streetRunners.fillOneThermos();
+    this.walterRig.triggerAction('serve');
     this.cup = createEmptyCup();
     this.rv.updateCupVisual({ hasBean: false, brewed: false, burnt: false, hasMilk: false, reagent: 'none' });
 
@@ -1694,10 +1711,16 @@ export class GameEngine {
     if (res.completed) {
       const curTurf = this.save.turfByStage[this.save.currentStage] ?? 0;
       this.save.turfByStage[this.save.currentStage] = Math.min(100, Math.round((curTurf + res.turfSpike) * 10) / 10);
-      this.emitWindowFloatingTag(`+$${res.cashBonus}`, `RUNNER SPIKE +${res.turfSpike.toFixed(1)}% TURF`, '#00E5FF');
-      this.showModeBCallout('Jesse Drinkman', 'Street Runner Out', 'jesse', '#10B981', `All 3 thermoses loaded! +${res.turfSpike.toFixed(1)}% flat Turf Dominance spike!`);
+      this.emitWindowFloatingTag(`+$${res.cashBonus}`, `EXPRESS BURST +${res.turfSpike.toFixed(1)}% TURF`, '#00E5FF');
+      this.showModeBCallout(
+        'Jesse Drinkman',
+        'Express Curb Out',
+        'jesse',
+        '#10B981',
+        `2-cup Express Curb burst loaded! +$${res.cashBonus} & +${res.turfSpike.toFixed(1)}% flat Turf Dominance!`
+      );
     } else {
-      this.emitWindowFloatingTag(`+$${res.cashBonus}`, 'THERMOS FILLED', '#F59E0B');
+      this.emitWindowFloatingTag(`+$${res.cashBonus}`, 'EXPRESS CUP 1/2 LOADED', '#F59E0B');
     }
 
     SaveManager.save(this.save);
@@ -2602,6 +2625,25 @@ export class GameEngine {
         }
       }
 
+      // Populate shared 2D pedestrian separation solver before updating exterior NPCs
+      this.separationSolver.clearFrame();
+      this.customerQueue.registerForSeparation(this.separationSolver);
+      this.rivalTraffic.registerForSeparation(this.separationSolver);
+      const runnerPos = this.streetRunners.getActivePositionXZ();
+      if (runnerPos) {
+        this.separationSolver.registerStaticObstacle(runnerPos.x, runnerPos.z, 0.78);
+      }
+      if (this.janeVisitRemaining > 0) {
+        this.separationSolver.registerStaticObstacle(this.janeRig.group.position.x, this.janeRig.group.position.z, 0.56);
+      }
+      if (this.deaManager.isActive()) {
+        this.deaManager.getHankHeadWorldPosition(this._projVec);
+        this.separationSolver.registerStaticObstacle(this._projVec.x, this._projVec.z, 0.52);
+      }
+      if (this.save.currentStage === 1) {
+        this.separationSolver.registerStaticObstacle(this.krazyRig.group.position.x, this.krazyRig.group.position.z, 0.54);
+      }
+
       // Customer Queue & Street Runners
       const twinsOccupyingWindow = this.twinsPhase !== 'hidden' || this.burnerPhoneCountdown > 0;
       this.customerQueue.update(simDt, this.elapsed, {
@@ -2617,6 +2659,7 @@ export class GameEngine {
         stakeoutSpawnSlowdown: this.save.deaHeat >= 75,
         stepBackForTwins: twinsOccupyingWindow,
         walterWorldPos: this.camera.position,
+        separationSolver: this.separationSolver,
       });
 
       this.streetRunners.update(
@@ -2703,14 +2746,21 @@ export class GameEngine {
     });
     this.krazyRig.update(dt, this.elapsed);
     const avgPurity = this.shiftCupsServed > 0 ? this.shiftPuritySum / this.shiftCupsServed : 65;
-    this.rivalTraffic.update(dt, this.elapsed, this.save.currentStage, simActive && simDt > 0, {
-      avgPurity,
-      streak: this.streak,
-      rvQueueLength: activeCustSnap ? 1 : 0,
-      krazyQueueLength: this.rivalTraffic.getQueueLength(),
-      krazyPromoActive: this.rivalTraffic.isPromoActive(),
-      turfPercent: this.save.turfByStage[this.save.currentStage] ?? 0,
-    });
+    this.rivalTraffic.update(
+      dt,
+      this.elapsed,
+      this.save.currentStage,
+      simActive && simDt > 0,
+      {
+        avgPurity,
+        streak: this.streak,
+        rvQueueLength: activeCustSnap ? 1 : 0,
+        krazyQueueLength: this.rivalTraffic.getQueueLength(),
+        krazyPromoActive: this.rivalTraffic.isPromoActive(),
+        turfPercent: this.save.turfByStage[this.save.currentStage] ?? 0,
+      },
+      this.separationSolver
+    );
     this.lowriderRig.update(dt, this.elapsed);
     if (this.tioRig.group.visible) this.tioRig.update(dt, this.elapsed);
     if (this.janeRig.group.visible) this.janeRig.update(dt, this.elapsed);
@@ -2874,7 +2924,7 @@ export class GameEngine {
       }
     }
 
-    // 5. Street Runner Bulk Thermos Bubble (only when Twins aren't occupying window)
+    // 5. Side Express Curb Runner Bubble (directly clickable in 3D!)
     const runner = this.streetRunners.getSnapshot();
     if (runner.active && this.twinsPhase === 'hidden' && this.streetRunners.getHeadWorldPosition(this._projVec)) {
       const p = this.projectWorldPoint(this._projVec, rect);
@@ -2886,7 +2936,7 @@ export class GameEngine {
           y: p.y,
           visible: true,
           title: runner.name,
-          subtitle: `Thermos ${runner.thermosesFilled}/${runner.thermosesNeeded}`,
+          subtitle: `EXPRESS CURB · ${runner.thermosesFilled}/${runner.thermosesNeeded} · CLICK BIKE`,
           accent: '#00E5FF',
           badge: `${runner.timeRemaining}s`,
         });

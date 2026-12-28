@@ -3,7 +3,7 @@ import { color, float, mix, oscSine, positionLocal, select, time, uniform, vec3 
 import { createContactShadowDisc, disposeObject3D } from '../core/disposeUtils';
 import { createBrushedSteelPBRMaterial } from '../core/ProceduralPBRFactory';
 import { createLabGlassMaterial } from '../core/TSLMaterialEnhancers';
-import { LiquidSloshSolver2D } from '../core/MicroPhysics';
+import { LiquidSloshSolver2D, SpringDamper1D } from '../core/MicroPhysics';
 
 function createDialFaceTexture(): THREE.CanvasTexture {
   const c = document.createElement('canvas');
@@ -13,7 +13,6 @@ function createDialFaceTexture(): THREE.CanvasTexture {
   ctx.fillStyle = '#F6EFE0';
   ctx.fillRect(0, 0, 256, 256);
 
-  // Outer bezel ring
   ctx.strokeStyle = '#3B3026';
   ctx.lineWidth = 8;
   ctx.beginPath();
@@ -32,7 +31,6 @@ function createDialFaceTexture(): THREE.CanvasTexture {
   ctx.arc(128, 128, 92, Math.PI * 0.08, Math.PI * 0.35);
   ctx.stroke();
 
-  // Crisp graduation ticks
   for (let i = 0; i <= 16; i++) {
     const ang = -Math.PI * 1.15 + (i / 16) * Math.PI * 1.5;
     const major = i % 4 === 0;
@@ -59,26 +57,35 @@ export class BunsenBoiler {
   private flameOuter: THREE.Mesh;
   private flameInner: THREE.Mesh;
   private flameLight: THREE.PointLight;
+  private gauzeMat: THREE.MeshStandardMaterial;
+  private gasValveWheel: THREE.Mesh;
   private liquidMesh: THREE.Mesh;
   private needlePivot: THREE.Group;
+  private pourArcMesh: THREE.Mesh;
+  private pourArcMat: THREE.MeshStandardMaterial;
   private glowRing: THREE.Mesh;
   private flameIntensity = uniform(0.15);
   private boilLevel = uniform(0.0);
   private sloshTiltX = uniform(0.0);
   private sloshTiltZ = uniform(0.0);
   private readonly slosh = new LiquidSloshSolver2D(42, 4.4, 0.22);
+  private readonly needleSpring = new SpringDamper1D(64, 7.5, 2.5);
   private active = false;
   private tempC = 72;
+  private pourTimer = 0;
+  private valveAngle = 0;
   private practicalLightEnabled = true;
   private readonly cyanColor = new THREE.Color(0x38bdf8);
   private readonly amberColor = new THREE.Color(0xf59e0b);
 
   constructor() {
-    this.group.position.set(-0.2, 1.185, -1.32);
+    this.group.name = 'BunsenBoiler';
+    // Centered cleanly with wide clearance from Grinder (-0.84) and Milk Steamer (+0.30)
+    this.group.position.set(-0.26, 1.188, -1.34);
 
-    const brassMat = new THREE.MeshStandardMaterial({ color: 0xc89a48, roughness: 0.28, metalness: 0.88 });
-    const copperMat = new THREE.MeshStandardMaterial({ color: 0xbf683c, roughness: 0.3, metalness: 0.86 });
-    const ironMat = new THREE.MeshStandardMaterial({ color: 0x22262b, roughness: 0.56, metalness: 0.72 });
+    const brassMat = new THREE.MeshStandardMaterial({ color: 0xc89a48, roughness: 0.26, metalness: 0.88 });
+    const copperMat = new THREE.MeshStandardMaterial({ color: 0xc26a3c, roughness: 0.28, metalness: 0.88 });
+    const ironMat = new THREE.MeshStandardMaterial({ color: 0x22262b, roughness: 0.54, metalness: 0.72 });
     const steelMat = createBrushedSteelPBRMaterial({ color: 0xcbd2d8, roughness: 0.24, metalness: 0.88 });
     const rubberMat = new THREE.MeshStandardMaterial({ color: 0x1a1c1f, roughness: 0.9 });
     const glassMat = createLabGlassMaterial({
@@ -87,34 +94,36 @@ export class BunsenBoiler {
       baseOpacity: 0.18,
       fresnelOpacity: 0.76,
       roughness: 0.05,
-      transmissionOnUltra: true,
-      thickness: 0.05,
     });
 
-    // Heavy cast-iron retort baseplate + vertical clamp rod + rubber-tipped neck clamp
-    const retortBase = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.022, 0.24), ironMat);
-    retortBase.position.set(-0.04, 0.011, -0.02);
-    const clampRod = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.54, 10), steelMat);
-    clampRod.position.set(-0.14, 0.28, -0.09);
+    // Heavy cast-iron retort baseplate + vertical clamp rod + brass bosshead + rubber-tipped neck clamp
+    const retortBase = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.022, 0.24), ironMat);
+    retortBase.position.set(-0.02, 0.011, -0.02);
+    const clampRod = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.56, 10), steelMat);
+    clampRod.position.set(-0.125, 0.29, -0.09);
     const bossHead = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.032, 0.038), brassMat);
-    bossHead.position.set(-0.14, 0.44, -0.09);
-    const clampArm = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, 0.16, 8), steelMat);
+    bossHead.position.set(-0.125, 0.44, -0.09);
+    const clampArm = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, 0.15, 8), steelMat);
     clampArm.rotation.z = Math.PI / 2;
-    clampArm.rotation.y = -0.55;
-    clampArm.position.set(-0.075, 0.44, -0.048);
+    clampArm.rotation.y = -0.58;
+    clampArm.position.set(-0.065, 0.44, -0.045);
     const neckClamp = new THREE.Mesh(new THREE.TorusGeometry(0.041, 0.007, 8, 18, Math.PI * 1.65), rubberMat);
     neckClamp.rotation.x = Math.PI / 2;
     neckClamp.position.set(0, 0.44, 0);
     this.group.add(retortBase, clampRod, bossHead, clampArm, neckClamp);
 
-    // Brass tripod stand + ceramic wire gauze heating mat
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.102, 0.011, 10, 24), brassMat);
+    // Brass tripod stand + heat-glowing ceramic wire gauze mat
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.1, 0.011, 10, 24), brassMat);
     ring.rotation.x = Math.PI / 2;
     ring.position.y = 0.195;
-    const gauze = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.095, 0.095, 0.006, 18),
-      new THREE.MeshStandardMaterial({ color: 0xb9b4a8, roughness: 0.85, metalness: 0.2 })
-    );
+    this.gauzeMat = new THREE.MeshStandardMaterial({
+      color: 0xb9b4a8,
+      emissive: 0xd9480f,
+      emissiveIntensity: 0,
+      roughness: 0.85,
+      metalness: 0.2,
+    });
+    const gauze = new THREE.Mesh(new THREE.CylinderGeometry(0.094, 0.094, 0.006, 18), this.gauzeMat);
     gauze.position.y = 0.2;
     this.group.add(ring, gauze);
 
@@ -122,28 +131,32 @@ export class BunsenBoiler {
     for (let i = 0; i < 3; i++) {
       const ang = (i / 3) * Math.PI * 2 + 0.4;
       const leg = new THREE.Mesh(legGeo, brassMat);
-      leg.position.set(Math.cos(ang) * 0.1, 0.105, Math.sin(ang) * 0.1);
+      leg.position.set(Math.cos(ang) * 0.098, 0.105, Math.sin(ang) * 0.098);
       leg.rotation.z = Math.cos(ang) * 0.14;
       leg.rotation.x = -Math.sin(ang) * 0.14;
       this.group.add(leg);
     }
 
-    // Bunsen nozzle base + air-intake collar + braided gas hose
+    // Bunsen nozzle base + air-intake collar + rotating knurled brass gas needle valve + braided hose
     const burnerBase = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.062, 0.026, 16), brassMat);
     burnerBase.position.y = 0.032;
     const burnerTube = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.016, 0.115, 12), brassMat);
     burnerTube.position.y = 0.09;
     const airCollar = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.024, 14), ironMat);
     airCollar.position.y = 0.056;
+    this.gasValveWheel = new THREE.Mesh(new THREE.TorusGeometry(0.016, 0.0045, 6, 12), brassMat);
+    this.gasValveWheel.position.set(0.056, 0.044, 0.032);
+    this.gasValveWheel.rotation.y = Math.PI / 2;
+
     const hoseCurve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(-0.04, 0.036, -0.02),
-      new THREE.Vector3(-0.11, 0.03, -0.08),
-      new THREE.Vector3(-0.16, 0.018, -0.17),
+      new THREE.Vector3(-0.1, 0.03, -0.08),
+      new THREE.Vector3(-0.14, 0.018, -0.15),
     ]);
     const gasHose = new THREE.Mesh(new THREE.TubeGeometry(hoseCurve, 12, 0.007, 8, false), rubberMat);
-    this.group.add(burnerBase, burnerTube, airCollar, gasHose);
+    this.group.add(burnerBase, burnerTube, airCollar, this.gasValveWheel, gasHose);
 
-    // TSL Dual-Cone Animated Bunsen Flame (Inner Cyan #00E5FF + Outer Amber #F59E0B -> MRT Selective Bloom)
+    // TSL Dual-Cone Animated Bunsen Flame (Inner Cyan #00E5FF + Outer Amber #F59E0B -> 2-MRT Selective Bloom)
     const outerFlameMat = new THREE.MeshStandardNodeMaterial({ transparent: true, depthWrite: false });
     const flicker = oscSine(time.mul(16.0).add(positionLocal.y.mul(22.0))).mul(0.22).add(0.85);
     const flameGrad = mix(color(0x00e5ff), color(0xf59e0b), positionLocal.y.mul(8.0).clamp(0, 1));
@@ -160,16 +173,16 @@ export class BunsenBoiler {
     innerFlameMat.opacityNode = float(0.9);
     this.flameInner = new THREE.Mesh(new THREE.ConeGeometry(0.017, 0.065, 12), innerFlameMat);
     this.flameInner.position.y = 0.158;
-    // Live non-shadow Bunsen flame practical PointLight casting flickering cyan/amber light onto stainless bench
+
     this.flameLight = new THREE.PointLight(0x38bdf8, 0.06, 2.2, 2.0);
     this.flameLight.position.set(0, 0.21, 0.04);
     this.group.add(this.flameOuter, this.flameInner, this.flameLight);
 
-    // Borosilicate Erlenmeyer Flask via LatheGeometry + rubber stopper + white graduated volume marks
+    // Borosilicate Erlenmeyer Flask via LatheGeometry + rubber stopper + graduated rings
     const flaskPts = [
       new THREE.Vector2(0.0, 0.0),
-      new THREE.Vector2(0.095, 0.0),
-      new THREE.Vector2(0.102, 0.025),
+      new THREE.Vector2(0.094, 0.0),
+      new THREE.Vector2(0.101, 0.025),
       new THREE.Vector2(0.036, 0.21),
       new THREE.Vector2(0.036, 0.285),
       new THREE.Vector2(0.045, 0.3),
@@ -190,57 +203,77 @@ export class BunsenBoiler {
     liquidMat.emissiveNode = mix(color(0x000000), color(0xf59e0b), this.boilLevel.mul(0.45));
     liquidMat.roughnessNode = float(0.2);
 
-    this.liquidMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.058, 0.089, 0.112, 18), liquidMat);
+    this.liquidMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.058, 0.088, 0.112, 18), liquidMat);
     this.liquidMesh.position.y = 0.265;
     this.group.add(this.liquidMesh);
 
-    // Coiled Copper Condensing Tube with Brass Compression Collar
+    // Sculpted Helical Copper Condenser Coil + Compression Collar (contained cleanly inside X <= +0.19)
     const curve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(0, 0.515, 0),
-      new THREE.Vector3(0.06, 0.59, 0.015),
-      new THREE.Vector3(0.16, 0.56, 0.03),
-      new THREE.Vector3(0.23, 0.45, 0.05),
-      new THREE.Vector3(0.25, 0.34, 0.06),
+      new THREE.Vector3(0.045, 0.585, 0.015),
+      new THREE.Vector3(0.125, 0.56, 0.03),
+      new THREE.Vector3(0.175, 0.455, 0.045),
+      new THREE.Vector3(0.185, 0.345, 0.065),
     ]);
-    const tube = new THREE.Mesh(new THREE.TubeGeometry(curve, 22, 0.011, 10, false), copperMat);
+    const tube = new THREE.Mesh(new THREE.TubeGeometry(curve, 24, 0.01, 10, false), copperMat);
     const fitting = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.022, 8), brassMat);
     fitting.position.set(0, 0.525, 0);
-    this.group.add(tube, fitting);
+    // Glass condenser jacket around copper coil
+    const jacket = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.11, 12), glassMat);
+    jacket.position.set(0.165, 0.45, 0.045);
+    jacket.rotation.z = 0.24;
+    this.group.add(tube, fitting, jacket);
+
+    // Parabolic hot espresso extraction pour arc (visible when completing a boil)
+    const pourCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0.185, 0.34, 0.065),
+      new THREE.Vector3(0.2, 0.22, 0.08),
+      new THREE.Vector3(0.185, 0.08, 0.095),
+    ]);
+    this.pourArcMat = new THREE.MeshStandardMaterial({
+      color: 0x3b1e0e,
+      emissive: 0x451a03,
+      emissiveIntensity: 0.4,
+      roughness: 0.14,
+      transparent: true,
+      opacity: 0.92,
+    });
+    this.pourArcMesh = new THREE.Mesh(new THREE.TubeGeometry(pourCurve, 14, 0.0055, 8, false), this.pourArcMat);
+    this.pourArcMesh.visible = false;
+    this.group.add(this.pourArcMesh);
 
     // High-Res Analog Brass Temperature Dial Gauge + Glass Lens Cover
-    const gaugeHousing = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.056, 0.028, 22), brassMat);
+    const gaugeHousing = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.052, 0.026, 22), brassMat);
     gaugeHousing.rotation.x = Math.PI / 2;
-    gaugeHousing.position.set(0.17, 0.35, 0.08);
+    gaugeHousing.position.set(0.138, 0.34, 0.085);
     const dialTex = createDialFaceTexture();
     const dialFace = new THREE.Mesh(
-      new THREE.CircleGeometry(0.049, 22),
+      new THREE.CircleGeometry(0.045, 22),
       new THREE.MeshStandardMaterial({ map: dialTex, color: 0xffffff, roughness: 0.45 })
     );
-    dialFace.position.set(0.17, 0.35, 0.096);
-    const dialLens = new THREE.Mesh(new THREE.CircleGeometry(0.05, 22), glassMat);
-    dialLens.position.set(0.17, 0.35, 0.101);
+    dialFace.position.set(0.138, 0.34, 0.099);
+    const dialLens = new THREE.Mesh(new THREE.CircleGeometry(0.046, 22), glassMat);
+    dialLens.position.set(0.138, 0.34, 0.104);
 
     this.needlePivot = new THREE.Group();
-    this.needlePivot.position.set(0.17, 0.35, 0.098);
+    this.needlePivot.position.set(0.138, 0.34, 0.101);
     const needle = new THREE.Mesh(
-      new THREE.BoxGeometry(0.005, 0.038, 0.003),
+      new THREE.BoxGeometry(0.0045, 0.036, 0.003),
       new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0xef4444, emissiveIntensity: 0.9 })
     );
-    needle.position.y = 0.015;
-    const needleCap = new THREE.Mesh(new THREE.CylinderGeometry(0.007, 0.007, 0.006, 10), brassMat);
+    needle.position.y = 0.014;
+    const needleCap = new THREE.Mesh(new THREE.CylinderGeometry(0.0065, 0.0065, 0.006, 10), brassMat);
     needleCap.rotation.x = Math.PI / 2;
     this.needlePivot.add(needle, needleCap);
     this.group.add(gaugeHousing, dialFace, dialLens, this.needlePivot);
 
-    // Grounding contact shadow disc for LOW/MEDIUM when screen-space GTAO is disabled
-    const contactShadow = createContactShadowDisc(0.2, 0.34);
-    contactShadow.position.set(-0.02, 0.004, -0.02);
+    const contactShadow = createContactShadowDisc(0.19, 0.28);
+    contactShadow.position.set(-0.01, 0.003, -0.02);
     contactShadow.userData.lowMediumContactShadow = true;
     this.group.add(contactShadow);
 
-    // Tutorial / hover glow ring (restrained per 30% bloom subtlety rule)
     this.glowRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.145, 0.19, 24),
+      new THREE.RingGeometry(0.14, 0.18, 24),
       new THREE.MeshStandardMaterial({
         color: 0x00e5ff,
         emissive: 0x00e5ff,
@@ -249,15 +282,15 @@ export class BunsenBoiler {
       })
     );
     this.glowRing.rotation.x = -Math.PI / 2;
-    this.glowRing.position.y = 0.008;
+    this.glowRing.position.y = 0.007;
     this.glowRing.visible = false;
     this.group.add(this.glowRing);
 
     const hitBox = new THREE.Mesh(
-      new THREE.BoxGeometry(0.44, 0.64, 0.4),
+      new THREE.BoxGeometry(0.4, 0.62, 0.38),
       new THREE.MeshBasicMaterial({ visible: false })
     );
-    hitBox.position.set(0.04, 0.3, 0);
+    hitBox.position.set(0.02, 0.3, 0);
     this.group.add(hitBox);
   }
 
@@ -270,6 +303,11 @@ export class BunsenBoiler {
 
   applySloshImpulse(ix: number, iz: number): void {
     this.slosh.impulse(ix, iz);
+  }
+
+  triggerPourArc(): void {
+    this.pourTimer = 0.72;
+    this.slosh.impulse(0.6, 0.35);
   }
 
   setState(active: boolean, tempC: number): void {
@@ -290,6 +328,12 @@ export class BunsenBoiler {
     const boilAmt = this.active ? normTemp : 0.05;
     this.boilLevel.value = boilAmt;
 
+    // Smoothly turn brass gas needle valve & glow ceramic heating gauze
+    const targetValve = this.active ? 1.45 : 0;
+    this.valveAngle += (targetValve - this.valveAngle) * (1 - Math.exp(-10 * dt));
+    this.gasValveWheel.rotation.x = this.valveAngle;
+    this.gauzeMat.emissiveIntensity = this.active ? 0.35 + normTemp * 1.4 : Math.max(0, this.gauzeMat.emissiveIntensity - dt * 1.2);
+
     this.slosh.step(dt, this.active ? 0.35 + normTemp * 0.95 : 0.04, elapsed);
     this.sloshTiltX.value = this.slosh.tiltX;
     this.sloshTiltZ.value = this.slosh.tiltZ;
@@ -297,6 +341,18 @@ export class BunsenBoiler {
     const flameScale = this.active ? 1.0 + Math.sin(elapsed * 24) * 0.12 : 0.42;
     this.flameOuter.scale.set(1, flameScale, 1);
     this.flameInner.scale.set(1, flameScale * 0.92, 1);
+
+    // Animated parabolic coffee extraction stream
+    if (this.pourTimer > 0) {
+      this.pourTimer = Math.max(0, this.pourTimer - dt);
+      this.pourArcMesh.visible = true;
+      const pAlpha = Math.min(1, this.pourTimer / 0.2);
+      this.pourArcMat.opacity = 0.92 * pAlpha;
+      const wobble = 1 + Math.sin(elapsed * 42) * 0.14;
+      this.pourArcMesh.scale.set(wobble, 1, wobble);
+    } else {
+      this.pourArcMesh.visible = false;
+    }
 
     if (this.practicalLightEnabled) {
       if (this.active) {
@@ -311,7 +367,9 @@ export class BunsenBoiler {
       this.flameLight.intensity = 0;
     }
 
-    this.needlePivot.rotation.z = 1.9 - normTemp * 3.8;
+    // Damped spring physics on the analog temperature dial needle
+    const targetNeedle = 1.9 - normTemp * 3.8;
+    this.needlePivot.rotation.z = this.needleSpring.step(dt, targetNeedle);
 
     if (this.glowRing.visible) {
       const s = 1 + Math.sin(elapsed * 5.2) * 0.12;

@@ -9,6 +9,7 @@ import { createSecretNpcSkaterRig } from '../assets/characters/secretNpcSkater';
 import { createSecretNpcHikerRig } from '../assets/characters/secretNpcHiker';
 import { BalanceEngine } from '../systems/BalanceEngine';
 import { updateHeadLookAt } from '../assets/characters/characterUtils';
+import type { NPCSeparationSolver, SeparationOutput } from './NPCSeparationSolver';
 import type { ActiveCustomerSnapshot, CompanionId, CustomerArchetype, RecipeId } from '../types';
 
 export interface ActiveCustomerEntity {
@@ -32,11 +33,25 @@ export class CustomerQueue {
   private spawnDelay = 1.2;
   private idCounter = 1;
   private cupGlanceTimer = 0;
-  private readonly cupLookPos = new THREE.Vector3(0.72, 1.32, -0.73);
+  private readonly cupLookPos = new THREE.Vector3(0.74, 1.32, -0.74);
+  private readonly _steerOut: SeparationOutput = { vx: 0, vz: 0 };
+  private readonly _hardPos = { x: 0, z: 0 };
   private onWalkout: (customer: ActiveCustomerSnapshot) => void;
 
   constructor(onWalkout: (customer: ActiveCustomerSnapshot) => void) {
     this.onWalkout = onWalkout;
+  }
+
+  registerForSeparation(solver: NPCSeparationSolver): void {
+    if (this.current) {
+      const p = this.current.group.position;
+      const movable = this.current.snapshot.status !== 'waiting';
+      solver.registerAgent(this.current.snapshot.id, p.x, p.z, 0.45, movable);
+    }
+    for (let i = 0; i < this.departing.length; i++) {
+      const d = this.departing[i];
+      solver.registerAgent(d.snapshot.id, d.group.position.x, d.group.position.z, 0.44, true);
+    }
   }
 
   getActive(): ActiveCustomerEntity | null {
@@ -259,6 +274,7 @@ export class CustomerQueue {
       stakeoutSpawnSlowdown?: boolean;
       stepBackForTwins?: boolean;
       walterWorldPos?: THREE.Vector3;
+      separationSolver?: NPCSeparationSolver;
     }
   ): { spawnedRare?: CustomerArchetype } {
     let spawnedRare: CustomerArchetype | undefined;
@@ -295,9 +311,38 @@ export class CustomerQueue {
       const dist = Math.hypot(dx, dz);
 
       if (dist > 0.06) {
-        const lerpK = 1 - Math.exp(-3.6 * dt);
-        ent.group.position.x += dx * lerpK;
-        ent.group.position.z += dz * lerpK;
+        const dirX = dx / dist;
+        const dirZ = dz / dist;
+        const walkSpeed = Math.min(2.15, Math.max(1.15, dist * 2.2));
+        if (opts.separationSolver) {
+          opts.separationSolver.computeSteeredVelocity(
+            ent.snapshot.id,
+            ent.group.position.x,
+            ent.group.position.z,
+            dirX,
+            dirZ,
+            0.45,
+            walkSpeed,
+            this._steerOut
+          );
+          const nextX = ent.group.position.x + this._steerOut.vx * dt;
+          const nextZ = ent.group.position.z + this._steerOut.vz * dt;
+          opts.separationSolver.resolveHardPosition(ent.snapshot.id, nextX, nextZ, 0.45, this._hardPos);
+          ent.group.position.x = this._hardPos.x;
+          ent.group.position.z = this._hardPos.z;
+          const speedSq = this._steerOut.vx * this._steerOut.vx + this._steerOut.vz * this._steerOut.vz;
+          if (speedSq > 0.04) {
+            const targetYaw = Math.atan2(this._steerOut.vx, this._steerOut.vz);
+            let deltaYaw = targetYaw - ent.group.rotation.y;
+            while (deltaYaw > Math.PI) deltaYaw -= Math.PI * 2;
+            while (deltaYaw < -Math.PI) deltaYaw += Math.PI * 2;
+            ent.group.rotation.y += deltaYaw * (1 - Math.exp(-8 * dt));
+          }
+        } else {
+          const lerpK = 1 - Math.exp(-3.6 * dt);
+          ent.group.position.x += dx * lerpK;
+          ent.group.position.z += dz * lerpK;
+        }
       } else if (ent.snapshot.status === 'walking_in' && !opts.stepBackForTwins) {
         ent.snapshot.status = 'waiting';
         ent.genericRig?.setWalking(false);
@@ -305,6 +350,12 @@ export class CustomerQueue {
           ent.secretRig.setPoseMode('counter_order');
           ent.secretRig.triggerNodGreeting();
         }
+      } else if (ent.snapshot.status === 'waiting') {
+        // Smoothly face left (-PI/2) toward the RV serving window
+        let deltaYaw = -Math.PI / 2 - ent.group.rotation.y;
+        while (deltaYaw > Math.PI) deltaYaw -= Math.PI * 2;
+        while (deltaYaw < -Math.PI) deltaYaw += Math.PI * 2;
+        ent.group.rotation.y += deltaYaw * (1 - Math.exp(-7 * dt));
       }
 
       if (ent.snapshot.status === 'waiting' && !opts.pausePatience && !opts.stepBackForTwins) {
@@ -323,6 +374,13 @@ export class CustomerQueue {
               ? (35 - ent.snapshot.patience) / 35
               : 0;
           ent.genericRig.setWithdrawalJitter(jitter);
+          if (this.cupGlanceTimer > 0) {
+            ent.genericRig.setExpression?.('eager');
+          } else if (ent.snapshot.patience < 38 || opts.bellRushActive) {
+            ent.genericRig.setExpression?.('impatient');
+          } else {
+            ent.genericRig.setExpression?.('neutral');
+          }
         }
 
         if (ent.snapshot.patience <= 0) {
@@ -358,12 +416,36 @@ export class CustomerQueue {
         const nextWaypoint = ent.departMidReached ? ent.departPos : ent.departMidPos;
         const wdx = nextWaypoint.x - ent.group.position.x;
         const wdz = nextWaypoint.z - ent.group.position.z;
-        ent.group.rotation.y = Math.atan2(wdx, wdz);
-        ent.group.position.lerp(nextWaypoint, 1 - Math.exp(-2.8 * dt));
-        if (!ent.departMidReached && ent.group.position.distanceTo(ent.departMidPos) < 0.45) {
+        const wdist = Math.hypot(wdx, wdz) || 1;
+        if (opts.separationSolver) {
+          opts.separationSolver.computeSteeredVelocity(
+            ent.snapshot.id,
+            ent.group.position.x,
+            ent.group.position.z,
+            wdx / wdist,
+            wdz / wdist,
+            0.44,
+            1.88,
+            this._steerOut
+          );
+          const nx = ent.group.position.x + this._steerOut.vx * dt;
+          const nz = ent.group.position.z + this._steerOut.vz * dt;
+          opts.separationSolver.resolveHardPosition(ent.snapshot.id, nx, nz, 0.44, this._hardPos);
+          ent.group.position.x = this._hardPos.x;
+          ent.group.position.z = this._hardPos.z;
+          const targetYaw = Math.atan2(this._steerOut.vx, this._steerOut.vz);
+          let deltaYaw = targetYaw - ent.group.rotation.y;
+          while (deltaYaw > Math.PI) deltaYaw -= Math.PI * 2;
+          while (deltaYaw < -Math.PI) deltaYaw += Math.PI * 2;
+          ent.group.rotation.y += deltaYaw * (1 - Math.exp(-8 * dt));
+        } else {
+          ent.group.rotation.y = Math.atan2(wdx, wdz);
+          ent.group.position.lerp(nextWaypoint, 1 - Math.exp(-2.8 * dt));
+        }
+        if (!ent.departMidReached && ent.group.position.distanceTo(ent.departMidPos) < 0.55) {
           ent.departMidReached = true;
         }
-        if (ent.departMidReached && ent.group.position.distanceTo(ent.departPos) < 0.35) {
+        if (ent.departMidReached && ent.group.position.distanceTo(ent.departPos) < 0.45) {
           this.disposeEntity(ent);
           this.departing.splice(i, 1);
           continue;

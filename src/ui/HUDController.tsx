@@ -1,11 +1,13 @@
 import React from 'react';
 import { STEREO_STATIONS } from '../game/data/upgrades';
-import type { GameSnapshot, StationId, StereoStationId } from '../game/types';
+import type { BeanId, GameSnapshot, ReagentId, StationId, StereoStationId } from '../game/types';
 import { SvgIcon } from './IconSprite';
 
 interface HUDControllerProps {
   snap: GameSnapshot;
   recipesOpen: boolean;
+  consoleCollapsed: boolean;
+  onToggleConsoleCollapsed: () => void;
   onUseStation: (station: StationId) => void;
   onSmartNextStep: () => void;
   onSelectIngredient: (kind: 'bean' | 'water' | 'milk' | 'reagent', value: string) => void;
@@ -28,9 +30,18 @@ interface HUDControllerProps {
   onDismissLowFps: () => void;
 }
 
+const STAGE_ELEMENTS: Record<number, { atomic: string; symbol: string }> = {
+  1: { atomic: '35', symbol: 'Br' },
+  2: { atomic: '56', symbol: 'Ba' },
+  3: { atomic: '29', symbol: 'Cu' },
+  4: { atomic: '79', symbol: 'Au' },
+};
+
 export function HUDController({
   snap,
   recipesOpen,
+  consoleCollapsed,
+  onToggleConsoleCollapsed,
   onUseStation,
   onSmartNextStep,
   onSelectIngredient,
@@ -78,9 +89,12 @@ export function HUDController({
           : '#10B981';
 
   const hasBlueUnlocked = snap.unlockedItems.includes('blue_syrup');
+  const hasRicinUnlocked = snap.unlockedItems.includes('ricin_amon');
   const showStashButton =
     hasBlueUnlocked || snap.hankSpotCheckRemaining > 0 || snap.stageId >= 3 || snap.blueSyrupStashed;
   const urgentStash = snap.hankSpotCheckRemaining > 0 && !snap.blueSyrupStashed;
+
+  const stageElem = STAGE_ELEMENTS[snap.stageId] ?? STAGE_ELEMENTS[1];
 
   const reagentIcon =
     snap.selectedReagent === 'blue_syrup'
@@ -96,107 +110,153 @@ export function HUDController({
         : 'text-[#EF4444]';
 
   const cupSummary = snap.cup.burntSludge
-    ? 'BURNT'
+    ? 'SLUDGE'
     : snap.cup.brewed
-      ? `${snap.cup.brewTempC.toFixed(0)}C`
+      ? `${snap.cup.brewTempC.toFixed(1)}C`
       : snap.boilerActive
-        ? 'Boiling'
+        ? 'HEATING'
         : snap.cup.bean
-          ? snap.cup.bean.replace('_', ' ')
-          : 'Empty Cup';
+          ? 'DOSED'
+          : 'EMPTY';
+
+  // Build tactile Bean Deck items (no native <select>)
+  const beanDeck: { id: BeanId; label: string; qty: number }[] = [
+    { id: 'bulk_roast', label: 'Bulk', qty: snap.inventory.bulk_roast },
+  ];
+  if (snap.unlockedItems.includes('cartel_reserve')) {
+    beanDeck.push({ id: 'cartel_reserve', label: 'Cartel', qty: snap.inventory.cartel_reserve });
+  }
+  if (snap.unlockedItems.includes('madrigal_origin')) {
+    beanDeck.push({ id: 'madrigal_origin', label: 'Madrigal', qty: snap.inventory.madrigal_origin });
+  }
+
+  // Build tactile Apothecary Reagent Vial Deck (no native <select>)
+  const reagentDeck: { id: ReagentId; label: string; qty?: number; accent: string; stashed?: boolean }[] = [
+    { id: 'chili_p', label: 'Chili-P', qty: snap.inventory.chili_p, accent: '#EF4444' },
+  ];
+  if (hasBlueUnlocked) {
+    reagentDeck.push({
+      id: 'blue_syrup',
+      label: snap.blueSyrupStashed ? 'Blue [X]' : 'Blue',
+      qty: snap.inventory.blue_syrup,
+      accent: '#00E5FF',
+      stashed: snap.blueSyrupStashed,
+    });
+  }
+  if (hasRicinUnlocked) {
+    reagentDeck.push({ id: 'ricin_amon', label: 'Ricin', qty: snap.inventory.ricin_amon, accent: '#F59E0B' });
+  }
+  reagentDeck.push({ id: 'none', label: 'Pure', accent: '#9CA3AF' });
 
   return (
-    <div className="fixed inset-0 z-20 pointer-events-none flex flex-col justify-between p-3.5">
-      {/* TOP PERIMETER BAR — Slim, keeps center 65%+ completely unobstructed */}
+    <div className="fixed inset-0 z-20 pointer-events-none flex flex-col justify-between p-3">
+      {/* === TOP PERIMETER INSTRUMENT RAIL === */}
       <div className="flex items-start justify-between gap-3">
-        {/* Top-Left Compact Card: Territory Turf + Cash & Shift Quota */}
+        {/* Top-Left: Periodic Element Territory Instrument */}
         <div
-          className="hud-surface rounded-xl px-3.5 py-2.5 pointer-events-auto min-w-[252px] max-w-[280px]"
+          className="lab-instrument rounded-sm pointer-events-auto flex items-stretch min-w-[274px] max-w-[310px] overflow-hidden"
           onPointerDown={stopProp}
         >
-          <div className="flex items-baseline justify-between gap-3">
-            <div className="min-w-0">
-              <div className="text-[10px] uppercase tracking-wider text-[#9CA3AF] font-display font-semibold truncate">
-                S{snap.stageId} · {snap.freeplayMode ? 'Freeplay' : `Shift ${snap.shiftNumber}`}
+          {/* Periodic Stage Element Badge */}
+          <div className="periodic-tile w-[52px] shrink-0 flex flex-col items-center justify-center px-1 py-1.5 relative border-r border-white/25">
+            <span className="font-mono-tech text-[9px] font-bold text-white/80 leading-none self-start">
+              {stageElem.atomic}
+            </span>
+            <span className="font-display font-black text-[20px] leading-none text-white tracking-tight mt-0.5">
+              {stageElem.symbol}
+            </span>
+            <span className="font-mono-tech text-[8px] uppercase tracking-widest text-white/75 mt-0.5">
+              STG {snap.stageId}
+            </span>
+          </div>
+
+          {/* Territory Telemetry Body */}
+          <div className="flex-1 px-3 py-2 min-w-0">
+            <div className="flex items-baseline justify-between gap-2">
+              <div className="min-w-0">
+                <div className="font-mono-tech text-[9px] uppercase tracking-widest text-[#D9A04A] truncate">
+                  {snap.freeplayMode ? 'FREEPLAY OPS' : `SHIFT ${String(snap.shiftNumber).padStart(2, '0')}`}
+                </div>
+                <div className="text-[12px] font-display font-bold text-white leading-tight truncate">
+                  {snap.stageName}
+                </div>
               </div>
-              <div className="text-[13px] font-display font-bold text-white leading-tight truncate">
-                {snap.stageName}
-              </div>
-            </div>
-            <div className="text-right shrink-0">
               <div
-                className="text-lg font-display font-extrabold text-[#10B981] tabular-nums leading-none"
+                className="font-mono-tech text-[17px] font-extrabold text-[#10B981] leading-none shrink-0"
                 data-testid="hud-cash"
               >
                 ${snap.cash}
               </div>
             </div>
-          </div>
 
-          {/* Turf Dominance Meter */}
-          <div className="mt-2">
-            <div className="flex items-center justify-between text-[10px] mb-1">
-              <span className="text-[#D1D5DB] truncate pr-2">vs {snap.rivalName}</span>
-              <span className="font-display font-bold text-[#00E5FF] tabular-nums shrink-0" data-testid="hud-turf">
-                {snap.turfPercent.toFixed(1)}%
-              </span>
+            {/* Brass-ruled Turf Dominance Bar */}
+            <div className="mt-1.5">
+              <div className="flex items-center justify-between text-[10px] mb-0.5">
+                <span className="text-[#9CA3AF] truncate pr-2">vs {snap.rivalName}</span>
+                <span className="font-mono-tech font-bold text-[#00E5FF] shrink-0" data-testid="hud-turf">
+                  {snap.turfPercent.toFixed(1)}%
+                </span>
+              </div>
+              <div className="h-[5px] bg-white/10 overflow-hidden relative">
+                <div
+                  className="h-full bg-[#00E5FF] transition-transform duration-200 origin-left"
+                  style={{ transform: `scaleX(${Math.max(0.01, Math.min(1, snap.turfPercent / 100))})` }}
+                />
+              </div>
             </div>
-            <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
-              <div
-                className="h-full bg-[#00E5FF] transition-transform duration-200 origin-left"
-                style={{ transform: `scaleX(${Math.max(0.01, Math.min(1, snap.turfPercent / 100))})` }}
-              />
-            </div>
-          </div>
 
-          {/* Clean metadata row */}
-          <div className="mt-1.5 flex items-center gap-2 text-[11px] text-[#D1D5DB] tabular-nums">
-            <span>
-              Cups{' '}
-              <strong className="text-white" data-testid="hud-cups">
-                {snap.freeplayMode ? snap.shiftCupsServed : `${snap.shiftCupsServed}/${snap.shiftCupQuota}`}
-              </strong>
-            </span>
-            <span className="text-white/25">·</span>
-            <span>
-              <strong className="text-[#F59E0B]">{snap.streak}x</strong>
-            </span>
-            {!snap.freeplayMode && (
-              <>
-                <span className="text-white/25">·</span>
-                <strong className="text-white">{mins}:{secs}</strong>
-              </>
-            )}
-          </div>
-
-          {snap.stageId === 1 && (
-            <div className="mt-1 flex items-center gap-2 text-[10px] text-[#9CA3AF] tabular-nums" data-testid="hud-rival-status">
+            {/* Compact Monospace Telemetry Strip */}
+            <div className="mt-1.5 flex items-center justify-between text-[10px] text-[#D1D5DB] font-mono-tech">
               <span>
-                Krazy <strong className={snap.krazyPromoActive ? 'text-[#EF4444]' : 'text-[#F59E0B]'}>{snap.krazyQueueLength}</strong>
+                CUPS{' '}
+                <strong className="text-white" data-testid="hud-cups">
+                  {snap.freeplayMode ? snap.shiftCupsServed : `${snap.shiftCupsServed}/${snap.shiftCupQuota}`}
+                </strong>
               </span>
-              <span className="text-white/20">·</span>
-              <span>
-                Poached <strong className="text-[#00E5FF]">{snap.customersPoached}</strong>
-              </span>
-              {snap.krazyPromoActive && (
-                <span className="font-display font-bold uppercase text-[#EF4444]">$1 Promo</span>
+              <span className="text-[#D9A04A] font-bold">{snap.streak}x</span>
+              {!snap.freeplayMode && (
+                <strong className={snap.shiftTimeLeft <= 25 ? 'text-[#EF4444]' : 'text-white'}>
+                  {mins}:{secs}
+                </strong>
               )}
             </div>
-          )}
 
-          {snap.gothicLatteBuffCups > 0 && (
-            <div className="mt-1 text-[10px] font-display font-bold text-[#C084FC] tabular-nums">
-              Gothic Latte Art · {snap.gothicLatteBuffCups} cups (+35% tips)
-            </div>
-          )}
+            {snap.stageId === 1 && (
+              <div
+                className="mt-1 pt-1 border-t border-white/10 flex items-center justify-between text-[9px] text-[#9CA3AF] font-mono-tech"
+                data-testid="hud-rival-status"
+              >
+                <span>
+                  KRAZY{' '}
+                  <strong className={snap.krazyPromoActive ? 'text-[#EF4444]' : 'text-[#F59E0B]'}>
+                    {snap.krazyQueueLength}
+                  </strong>
+                </span>
+                <span>
+                  POACHED <strong className="text-[#00E5FF]">{snap.customersPoached}</strong>
+                </span>
+                {snap.krazyPromoActive && <span className="font-bold text-[#EF4444]">$1 PROMO</span>}
+              </div>
+            )}
+
+            {snap.gothicLatteBuffCups > 0 && (
+              <div className="mt-1 text-[9px] font-mono-tech font-bold text-[#C084FC]">
+                GOTHIC LATTE · {snap.gothicLatteBuffCups} CUPS (+35%)
+              </div>
+            )}
+          </div>
         </div>
 
-        {/* Single Prioritized Top-Center Threat Strip (Never stacks multiple bars) */}
-        <div className="flex flex-col items-center gap-1.5 max-w-md min-h-[1px]">
+        {/* Top-Center: Single Priority Threat Strip OR Subtle 3D Hover Target Readout */}
+        <div className="flex flex-col items-center gap-1 max-w-md min-h-[1px]">
           {snap.activeThreatBanner && (
             <div
-              className="hud-panel-solid px-3.5 py-2 rounded-lg flex items-center gap-2.5"
-              style={{ borderColor: `${snap.activeThreatBanner.accent}CC` }}
+              className="lab-instrument rounded-sm px-3.5 py-1.5 flex items-center gap-2.5"
+              style={{
+                borderTopColor: snap.activeThreatBanner.accent,
+                borderLeftColor: snap.activeThreatBanner.accent,
+                borderLeftWidth: '3px',
+              }}
               data-testid="hud-threat-strip"
             >
               <SvgIcon
@@ -211,12 +271,10 @@ export function HUDController({
                 >
                   {snap.activeThreatBanner.title}
                 </span>
-                <span className="text-[11px] text-[#E5E7EB] truncate">
-                  {snap.activeThreatBanner.detail}
-                </span>
+                <span className="text-[11px] text-[#E5E7EB] truncate">{snap.activeThreatBanner.detail}</span>
                 {typeof snap.activeThreatBanner.remainingSec === 'number' && (
                   <span
-                    className="text-[11px] font-display font-extrabold tabular-nums whitespace-nowrap"
+                    className="font-mono-tech text-[11px] font-extrabold whitespace-nowrap"
                     style={{ color: snap.activeThreatBanner.accent }}
                   >
                     {snap.activeThreatBanner.remainingSec}s
@@ -227,40 +285,41 @@ export function HUDController({
           )}
 
           {!snap.activeThreatBanner && snap.hoveredLabel && (
-            <div className="bg-[#0A0D0E]/90 border border-white/15 px-3 py-1 rounded text-[11px] font-medium text-[#E5E7EB]">
+            <div className="bg-[#0B1012]/92 border border-[#D9A04A]/45 px-3 py-1 rounded-sm text-[11px] font-mono-tech text-[#F3F4F6] tracking-wide">
               {snap.hoveredLabel}
             </div>
           )}
         </div>
 
-        {/* Top-Right Utility Dock + DEA Heat Thermometer + Compact Stereo/Cab */}
-        <div
-          className="flex flex-col items-end gap-1.5 pointer-events-auto"
-          onPointerDown={stopProp}
-        >
-          <div className="hud-surface rounded-xl p-1 flex items-center gap-0.5">
+        {/* Top-Right: Brass-Trimmed Utility Rail + Secondary Lab Switches */}
+        <div className="flex flex-col items-end gap-1.5 pointer-events-auto" onPointerDown={stopProp}>
+          <div className="lab-instrument rounded-sm p-1 flex items-center gap-0.5">
             <button
               type="button"
               onClick={onToggleRecipes}
               aria-label="Recipes (R)"
-              className={`px-2 py-1.5 rounded-lg text-[11px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-                recipesOpen ? 'bg-[#0B5D34] text-white' : 'text-[#E5E7EB] hover:bg-white/10'
+              className={`px-2 py-1 rounded-sm text-[11px] font-display font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                recipesOpen
+                  ? 'bg-[#0B5D34] text-white border border-[#34D399]/60'
+                  : 'text-[#E5E7EB] hover:bg-white/10 border border-transparent'
               }`}
             >
-              <SvgIcon id="ico-book" className="w-3.5 h-3.5 text-[#F59E0B]" />
-              <span>Recipes [R]</span>
+              <SvgIcon id="ico-book" className="w-3.5 h-3.5 text-[#D9A04A]" />
+              <span>Recipes</span>
+              <span className="font-mono-tech text-[9px] text-white/55">R</span>
             </button>
 
             <button
               type="button"
               onClick={onOpenPantry}
               aria-label="RV Pantry Drawer (I)"
-              className="relative px-2 py-1.5 rounded-lg text-[11px] font-medium text-[#E5E7EB] hover:bg-white/10 flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+              className="px-2 py-1 rounded-sm text-[11px] font-display font-semibold text-[#E5E7EB] hover:bg-white/10 border border-transparent flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
             >
               <SvgIcon id="ico-pantry" className="w-3.5 h-3.5 text-[#00E5FF]" />
-              <span>Pantry [I]</span>
+              <span>Pantry</span>
+              <span className="font-mono-tech text-[9px] text-white/55">I</span>
               {snap.lowStockIds.length > 0 && (
-                <span className="text-[10px] font-display font-bold text-[#EF4444]">!</span>
+                <span className="font-mono-tech text-[10px] font-bold text-[#EF4444]">!</span>
               )}
             </button>
 
@@ -268,23 +327,25 @@ export function HUDController({
               type="button"
               onClick={onOpenTurfMap}
               aria-label="Turf Map (M)"
-              className="px-2 py-1.5 rounded-lg text-[11px] font-medium text-[#E5E7EB] hover:bg-white/10 flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+              className="px-2 py-1 rounded-sm text-[11px] font-display font-semibold text-[#E5E7EB] hover:bg-white/10 border border-transparent flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
             >
               <SvgIcon id="ico-map" className="w-3.5 h-3.5 text-[#10B981]" />
-              <span>Turf [M]</span>
+              <span>Turf</span>
+              <span className="font-mono-tech text-[9px] text-white/55">M</span>
             </button>
 
             <button
               type="button"
               onClick={onOpenFixerShop}
               aria-label="Lab Gear & Companions Shop (F)"
-              className="px-2 py-1.5 rounded-lg text-[11px] font-medium text-[#E5E7EB] hover:bg-white/10 flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+              className="px-2 py-1 rounded-sm text-[11px] font-display font-semibold text-[#E5E7EB] hover:bg-white/10 border border-transparent flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
             >
-              <SvgIcon id="ico-store" className="w-3.5 h-3.5 text-[#F59E0B]" />
-              <span>Gear [F]</span>
+              <SvgIcon id="ico-store" className="w-3.5 h-3.5 text-[#D9A04A]" />
+              <span>Gear</span>
+              <span className="font-mono-tech text-[9px] text-white/55">F</span>
             </button>
 
-            <div className="w-px h-4 bg-white/12 mx-0.5" />
+            <div className="w-px h-4 bg-white/15 mx-0.5" />
 
             <button
               type="button"
@@ -294,7 +355,7 @@ export function HUDController({
                 onToggleMute();
               }}
               aria-label={snap.settings.muted ? 'Unmute Audio' : 'Mute Audio'}
-              className="p-1.5 rounded-lg text-[#D1D5DB] hover:bg-white/10 transition-colors cursor-pointer"
+              className="p-1.5 rounded-sm text-[#D1D5DB] hover:bg-white/10 transition-colors cursor-pointer"
             >
               <SvgIcon id={snap.settings.muted ? 'ico-mute' : 'ico-volume'} className="w-3.5 h-3.5" />
             </button>
@@ -307,7 +368,7 @@ export function HUDController({
                 onOpenSettings();
               }}
               aria-label="Settings"
-              className="p-1.5 rounded-lg text-[#D1D5DB] hover:bg-white/10 transition-colors cursor-pointer"
+              className="p-1.5 rounded-sm text-[#D1D5DB] hover:bg-white/10 transition-colors cursor-pointer"
             >
               <SvgIcon id="ico-settings" className="w-3.5 h-3.5" />
             </button>
@@ -320,7 +381,7 @@ export function HUDController({
                 onToggleFullscreen();
               }}
               aria-label="Toggle Fullscreen"
-              className="p-1.5 rounded-lg text-[#D1D5DB] hover:bg-white/10 transition-colors cursor-pointer"
+              className="p-1.5 rounded-sm text-[#D1D5DB] hover:bg-white/10 transition-colors cursor-pointer"
             >
               <SvgIcon id="ico-fullscreen" className="w-3.5 h-3.5" />
             </button>
@@ -333,27 +394,25 @@ export function HUDController({
                 onPause();
               }}
               aria-label="Pause Game (Esc)"
-              className="p-1.5 rounded-lg text-[#D1D5DB] hover:bg-white/10 transition-colors cursor-pointer"
+              className="p-1.5 rounded-sm text-[#D1D5DB] hover:bg-white/10 transition-colors cursor-pointer"
             >
               <SvgIcon id="ico-pause" className="w-3.5 h-3.5" />
             </button>
           </div>
 
-          {/* Secondary Row: DEA Heat Thermometer (Stage 3+ or Heat > 0) + Cab + Stereo */}
-          <div className="flex items-center gap-1.5">
+          {/* Secondary Micro-Strip: DEA Heat Gauge + Cab Peek + Stereo Tuner + Zen Console Toggle */}
+          <div className="flex items-center gap-1">
             {showDeaHeat && (
               <div
-                className="hud-surface px-2.5 py-1 rounded-lg flex items-center gap-2 text-[11px] tabular-nums"
-                style={{ borderColor: `${deaColor}77` }}
+                className="lab-instrument px-2.5 py-1 rounded-sm flex items-center gap-1.5 text-[10px] font-mono-tech"
+                style={{ borderTopColor: deaColor }}
                 data-testid="hud-dea-heat"
               >
                 <SvgIcon id="ico-shield-warning" className="w-3.5 h-3.5 shrink-0" style={{ color: deaColor }} />
-                <span className="font-display font-extrabold" style={{ color: deaColor }}>
+                <span className="font-extrabold" style={{ color: deaColor }}>
                   {Math.round(snap.deaHeat)}%
                 </span>
-                <span className="font-display font-bold uppercase text-[10px] tracking-wider text-[#E5E7EB]">
-                  {snap.deaTierLabel}
-                </span>
+                <span className="uppercase tracking-wider text-[#E5E7EB]">{snap.deaTierLabel}</span>
               </div>
             )}
 
@@ -361,48 +420,61 @@ export function HUDController({
               type="button"
               onClick={onToggleCabPeek}
               data-testid="toggle-cab-peek"
-              className={`hud-surface px-2 py-1 rounded-lg text-[10px] font-medium flex items-center gap-1 transition-colors cursor-pointer ${
+              className={`lab-instrument px-2 py-1 rounded-sm text-[10px] font-mono-tech uppercase tracking-wide transition-colors cursor-pointer ${
                 snap.cabPeekActive
-                  ? 'border-[#00E5FF] text-[#00E5FF]'
-                  : 'text-[#D1D5DB] hover:border-white/30 hover:text-white'
+                  ? 'text-[#00E5FF] border-[#00E5FF]/70'
+                  : 'text-[#D1D5DB] hover:text-white'
               }`}
               title="Toggle Driver's Cab Windshield Lookout (C)"
             >
-              <span>{snap.cabPeekActive ? 'Bench [C]' : 'Cab [C]'}</span>
+              {snap.cabPeekActive ? 'BENCH [C]' : 'CAB [C]'}
             </button>
 
             <button
               type="button"
               onClick={() => onCycleStereo(nextStation.id)}
-              className="hud-surface px-2.5 py-1 rounded-lg text-[10px] text-[#D1D5DB] hover:border-[#00E5FF]/50 flex items-center gap-1.5 transition-colors cursor-pointer"
+              className="lab-instrument px-2 py-1 rounded-sm text-[10px] text-[#D1D5DB] hover:text-white flex items-center gap-1.5 transition-colors cursor-pointer"
               title="Switch Dashboard Stereo Station"
             >
-              <SvgIcon id="ico-music" className="w-3 h-3 text-[#F59E0B]" />
-              <span className="font-medium text-white">{currentStation.name}</span>
+              <SvgIcon id="ico-music" className="w-3 h-3 text-[#D9A04A]" />
+              <span className="font-mono-tech text-white">{currentStation.name}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onToggleConsoleCollapsed}
+              data-testid="toggle-zen-hud"
+              className={`lab-instrument px-2 py-1 rounded-sm text-[10px] font-mono-tech uppercase tracking-wide transition-colors cursor-pointer ${
+                consoleCollapsed ? 'text-[#00E5FF] border-[#00E5FF]/60' : 'text-[#9CA3AF] hover:text-white'
+              }`}
+              title="Collapse or expand lower Lab Console (H)"
+            >
+              {consoleCollapsed ? 'CONSOLE [H]' : 'ZEN [H]'}
             </button>
           </div>
         </div>
       </div>
 
-      {/* BOTTOM AREA: Adaptive FPS Toast + Contextual Boiler Popup + Slim Single-Row Bench Dock + Bottom-Right Tactical Triggers */}
+      {/* === BOTTOM AREA: FPS Watchdog + Contextual Tactical Stack + Boiler Gauge + Industrial Lab Console === */}
       <div className="relative flex flex-col items-center gap-1.5">
-        {/* Adaptive FPS Watchdog Toast (bottom-left, non-blocking) */}
+        {/* Adaptive FPS Watchdog Toast */}
         {snap.lowFpsWarning && (
           <div
-            className="fixed bottom-[86px] left-3.5 hud-panel-solid border-[#F59E0B]/70 rounded-xl px-3.5 py-2.5 pointer-events-auto flex items-center gap-3 max-w-sm"
+            className="fixed bottom-[106px] left-3 lab-instrument border-t-[#F59E0B] rounded-sm px-3 py-2 pointer-events-auto flex items-center gap-2.5 max-w-sm"
             onPointerDown={stopProp}
             data-testid="low-fps-toast"
           >
             <SvgIcon id="ico-bolt" className="w-4 h-4 text-[#F59E0B] shrink-0" />
             <div className="text-[11px] text-[#E5E7EB] leading-snug">
-              Frame rate dipped ({snap.fps} FPS). Switch to <strong className="text-white">Low</strong> for smoother brewing?
+              Frame rate dipped (<span className="font-mono-tech text-white">{snap.fps} FPS</span>). Switch to{' '}
+              <strong className="text-white">Low</strong>?
             </div>
             <button
               type="button"
               onClick={onApplyLowPreset}
-              className="px-2.5 py-1 rounded bg-[#0B5D34] hover:bg-[#107845] text-white font-display font-bold text-[10px] uppercase whitespace-nowrap cursor-pointer"
+              className="px-2.5 py-1 rounded-sm bg-[#0B5D34] hover:bg-[#107845] text-white font-display font-bold text-[10px] uppercase whitespace-nowrap cursor-pointer"
             >
-              Switch to Low
+              Low Preset
             </button>
             <button
               type="button"
@@ -415,10 +487,12 @@ export function HUDController({
           </div>
         )}
 
-        {/* Context-Only Bottom-Right Tactical Triggers (Floorboard Stash, Burner Phone, Street Runner) */}
+        {/* Context-Only Bottom-Right Tactical Triggers (Burner Phone, Floorboard Stash, Express Curb Runner) */}
         {(showStashButton || snap.burnerPhoneRinging || snap.runner.active) && (
           <div
-            className="fixed bottom-[84px] right-3.5 flex flex-col items-end gap-1.5 pointer-events-auto"
+            className={`fixed right-3 flex flex-col items-end gap-1.5 pointer-events-auto transition-all ${
+              consoleCollapsed ? 'bottom-[48px]' : 'bottom-[104px]'
+            }`}
             onPointerDown={stopProp}
           >
             {snap.burnerPhoneRinging && (
@@ -426,10 +500,10 @@ export function HUDController({
                 type="button"
                 onClick={onAnswerBurnerPhone}
                 data-testid="tactical-burner-phone"
-                className="hud-panel-solid border-[#EF4444] bg-[#EF4444]/20 hover:bg-[#EF4444]/35 px-3 py-2 rounded-lg text-xs font-display font-extrabold text-white flex items-center gap-2 cursor-pointer tabular-nums"
+                className="lab-instrument border-[#EF4444] bg-[#EF4444]/20 hover:bg-[#EF4444]/35 px-3 py-1.5 rounded-sm text-[11px] font-display font-extrabold text-white flex items-center gap-2 cursor-pointer font-mono-tech"
               >
                 <SvgIcon id="ico-phone-incoming" className="w-4 h-4 text-[#EF4444]" />
-                <span>Answer Phone [B] ({snap.burnerPhoneCountdown}s)</span>
+                <span>ANSWER PHONE [B] · {snap.burnerPhoneCountdown}s</span>
               </button>
             )}
 
@@ -438,12 +512,12 @@ export function HUDController({
                 type="button"
                 onClick={onToggleFloorboardStash}
                 data-testid="tactical-floorboard-stash"
-                className={`hud-panel-solid px-3 py-2 rounded-lg text-xs font-display font-bold flex items-center gap-2 cursor-pointer transition-colors ${
+                className={`lab-instrument px-3 py-1.5 rounded-sm text-[11px] font-mono-tech font-bold uppercase flex items-center gap-2 cursor-pointer transition-colors ${
                   urgentStash
                     ? 'border-[#EF4444] bg-[#EF4444]/25 hover:bg-[#EF4444]/40 text-white'
                     : snap.blueSyrupStashed
-                      ? 'border-[#10B981]/70 text-[#34D399] hover:bg-white/10'
-                      : 'border-white/15 text-[#E5E7EB] hover:border-[#00E5FF]/60'
+                      ? 'border-[#10B981]/75 text-[#34D399]'
+                      : 'text-[#E5E7EB] hover:border-[#00E5FF]/60'
                 }`}
               >
                 <SvgIcon
@@ -453,7 +527,11 @@ export function HUDController({
                   }`}
                 />
                 <span>
-                  {snap.blueSyrupStashed ? 'Unstash Blue [X]' : urgentStash ? 'HIDE BLUE NOW [X]' : 'Stash Floorboard [X]'}
+                  {snap.blueSyrupStashed
+                    ? 'UNSTASH BLUE [X]'
+                    : urgentStash
+                      ? 'STASH BLUE NOW [X]'
+                      : 'FLOORBOARD STASH [X]'}
                 </span>
               </button>
             )}
@@ -464,23 +542,23 @@ export function HUDController({
                 onClick={onServeRunner}
                 disabled={!snap.cup.brewed || snap.cup.burntSludge}
                 data-testid="tactical-fill-thermos"
-                className="hud-panel-solid border-[#00E5FF]/70 hover:bg-[#00E5FF]/15 disabled:opacity-45 px-3 py-2 rounded-lg text-xs font-display font-bold text-[#00E5FF] flex items-center gap-2 cursor-pointer tabular-nums"
+                className="lab-instrument border-t-[#00E5FF] border-[#00E5FF]/60 hover:bg-[#00E5FF]/15 disabled:opacity-45 px-3 py-1.5 rounded-sm text-[11px] font-mono-tech font-bold text-[#00E5FF] flex items-center gap-2 cursor-pointer"
               >
                 <SvgIcon id="ico-cup" className="w-4 h-4 text-[#00E5FF]" />
                 <span>
-                  Fill Thermos ({snap.runner.thermosesFilled}/{snap.runner.thermosesNeeded} · {snap.runner.timeRemaining}s)
+                  EXPRESS CURB {snap.runner.thermosesFilled}/{snap.runner.thermosesNeeded} · {snap.runner.timeRemaining}s
                 </span>
               </button>
             )}
           </div>
         )}
 
-        {/* Contextual Bunsen Thermometer Popup — ONLY appears while boiling or burnt */}
+        {/* Contextual Bunsen Thermal Gauge — ONLY mounts when actively heating or burnt */}
         {showBoilerPopup && (
           <div
-            className="hud-panel-solid rounded-lg px-3.5 py-1.5 pointer-events-auto flex items-center gap-3 w-[340px] max-w-[92vw]"
+            className="lab-instrument rounded-sm px-3.5 py-1.5 pointer-events-auto flex items-center gap-3 w-[360px] max-w-[92vw]"
             style={{
-              borderColor:
+              borderTopColor:
                 snap.boilerZone === 'danger' || snap.cup.burntSludge
                   ? '#EF4444'
                   : inSweetSpot
@@ -503,7 +581,7 @@ export function HUDController({
               }}
             />
             <span
-              className="text-xs font-display font-extrabold tabular-nums w-11 text-right"
+              className="font-mono-tech text-xs font-extrabold w-12 text-right"
               style={{
                 color:
                   snap.boilerZone === 'danger' || snap.cup.burntSludge
@@ -515,9 +593,9 @@ export function HUDController({
             >
               {snap.boilerTempC.toFixed(1)}C
             </span>
-            <div className="relative flex-1 h-2.5 rounded-full bg-white/10 overflow-hidden">
+            <div className="relative flex-1 h-2.5 bg-white/10 overflow-hidden border border-white/10">
               <div
-                className="absolute top-0 bottom-0 bg-[#10B981]/50 border-x border-[#34D399]"
+                className="absolute top-0 bottom-0 bg-[#10B981]/45 border-x border-[#34D399]"
                 style={{ left: `${sweetStartPct}%`, width: `${sweetWidthPct}%` }}
               />
               <div
@@ -535,7 +613,7 @@ export function HUDController({
               />
             </div>
             <span
-              className={`text-[10px] font-display font-extrabold uppercase whitespace-nowrap ${
+              className={`font-mono-tech text-[10px] font-extrabold uppercase whitespace-nowrap ${
                 snap.boilerZone === 'danger' || snap.cup.burntSludge
                   ? 'text-[#EF4444]'
                   : inSweetSpot
@@ -544,9 +622,9 @@ export function HUDController({
               }`}
             >
               {snap.cup.burntSludge
-                ? 'BURNT — DUMP'
+                ? 'SLUDGE · DUMP'
                 : snap.boilerZone === 'danger'
-                  ? 'PULL NOW!'
+                  ? 'PULL [SPC]!'
                   : inSweetSpot
                     ? 'SWEET SPOT'
                     : `${snap.boilerSweetMin}-${snap.boilerSweetMax}C`}
@@ -554,214 +632,283 @@ export function HUDController({
           </div>
         )}
 
-        {/* Slim Single-Row Contextual Bottom Bench Dock (~48px height, zero footer text wall) */}
-        <div
-          className="hud-surface rounded-xl px-2.5 py-1.5 pointer-events-auto max-w-[1240px] w-fit flex items-center gap-1.5 flex-nowrap justify-center"
-          onPointerDown={stopProp}
-          data-testid="hud-bottom-dock"
-        >
-          {/* Compact Cup Status + Dump */}
-          <div className="flex items-center gap-1.5 pr-1.5 border-r border-white/12 shrink-0">
-            <span
-              className={`text-[10px] font-display font-bold uppercase tracking-wide whitespace-nowrap ${
-                snap.cup.burntSludge
-                  ? 'text-[#EF4444]'
-                  : snap.cup.brewed
-                    ? 'text-[#10B981]'
-                    : 'text-[#E5E7EB]'
-              }`}
-            >
-              {cupSummary}
-            </span>
-            {snap.cup.reagent !== 'none' && (
-              <SvgIcon
-                id={
-                  snap.cup.reagent === 'blue_syrup'
-                    ? 'ico-blue-crystal'
-                    : snap.cup.reagent === 'ricin_amon'
-                      ? 'ico-sparkle'
-                      : 'ico-chili-p'
-                }
-                className={`w-3.5 h-3.5 ${
-                  snap.cup.reagent === 'blue_syrup'
-                    ? 'text-[#00E5FF]'
-                    : snap.cup.reagent === 'ricin_amon'
-                      ? 'text-[#F59E0B]'
-                      : 'text-[#EF4444]'
-                }`}
-              />
-            )}
-            {snap.cup.edible && <SvgIcon id="ico-cookie" className="w-3.5 h-3.5 text-[#F59E0B]" />}
-            <button
-              type="button"
-              onClick={onDumpCup}
-              disabled={!snap.cup.bean && !snap.boilerActive}
-              aria-label="Dump Cup"
-              title="Dump Current Cup"
-              className={`p-1.5 rounded-md border disabled:opacity-30 transition-colors cursor-pointer ${
-                snap.nextStepStation === 'dump'
-                  ? 'border-[#EF4444] bg-[#EF4444]/25 text-[#FCA5A5]'
-                  : 'border-white/12 hover:border-[#EF4444]/60 text-[#9CA3AF] hover:text-[#EF4444]'
-              }`}
-            >
-              <SvgIcon id="ico-trash" className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          {/* Primary Smart [E] Action */}
-          <button
-            type="button"
-            onClick={onSmartNextStep}
-            data-testid="smart-next-step"
-            className={`px-2 py-1.5 rounded-lg border text-[11px] font-display font-bold transition-colors cursor-pointer whitespace-nowrap max-w-[180px] truncate shrink-0 ${
-              snap.boilerZone === 'danger' || snap.nextStepStation === 'dump'
-                ? 'bg-[#EF4444]/25 border-[#EF4444] text-[#FCA5A5]'
-                : 'bg-[#00E5FF]/15 hover:bg-[#00E5FF]/25 border-[#00E5FF]/65 text-[#00E5FF]'
-            }`}
+        {/* === LOWER INDUSTRIAL LAB CONSOLE (Collapsible via [H] Zen Mode) === */}
+        {consoleCollapsed ? (
+          <div
+            className="lab-instrument rounded-sm px-2.5 py-1 pointer-events-auto flex items-center gap-2"
+            onPointerDown={stopProp}
+            data-testid="hud-bottom-dock"
           >
-            [E] {snap.nextStepLabel}
-          </button>
-
-          {/* Compact 1-5 + Side Station Controls */}
-          <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
-              onClick={() => onUseStation('grinder')}
-              className={`px-2 py-1.5 rounded-lg border text-[11px] font-medium flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
-                snap.nextStepStation === 'grinder'
-                  ? 'bg-[#0B5D34]/75 border-[#34D399] text-white'
-                  : 'bg-white/6 hover:bg-white/12 border-white/12 text-white'
-              }`}
+              onClick={onSmartNextStep}
+              data-testid="smart-next-step"
+              className="px-2 py-0.5 rounded-sm border border-[#00E5FF]/55 bg-[#00E5FF]/12 text-[10px] font-mono-tech font-bold text-[#00E5FF] cursor-pointer"
             >
-              <SvgIcon id="ico-coffee-bean" className="w-3.5 h-3.5 text-[#F59E0B]" />
-              <span>1 Grind</span>
+              [E] {snap.nextStepLabel}
             </button>
-
             <button
               type="button"
-              onClick={() => onUseStation('bunsen')}
-              className={`px-2 py-1.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
-                snap.boilerActive
-                  ? snap.boilerZone === 'danger'
-                    ? 'bg-[#EF4444] text-white border-[#FCA5A5]'
-                    : 'bg-[#00E5FF] text-[#0A0D0E] border-[#00E5FF]'
-                  : snap.nextStepStation === 'bunsen'
-                    ? 'bg-[#0B5D34]/75 border-[#34D399] text-white'
-                    : 'bg-white/6 hover:bg-white/12 border-white/12 text-white'
-              }`}
+              onClick={onToggleConsoleCollapsed}
+              className="text-[10px] font-mono-tech uppercase text-[#D9A04A] hover:text-white cursor-pointer"
             >
-              <SvgIcon
-                id="ico-flame"
-                className={`w-3.5 h-3.5 ${
-                  snap.boilerActive && snap.boilerZone !== 'danger' ? 'text-[#0A0D0E]' : 'text-[#00E5FF]'
+              Expand Bench [H]
+            </button>
+          </div>
+        ) : (
+          <div
+            className="lab-instrument rounded-sm px-2.5 py-1.5 pointer-events-auto max-w-[1260px] w-fit flex flex-col gap-1.5"
+            onPointerDown={stopProp}
+            data-testid="hud-bottom-dock"
+          >
+            {/* Row 1: Bespoke Tactile Bean Deck + Apothecary Reagent Vial Deck (ZERO native <select>) */}
+            <div className="flex items-center justify-between gap-3 pb-1 border-b border-white/10">
+              {/* Coffee Bean Tactile Switch Bank */}
+              <div className="flex items-center gap-1" role="group" aria-label="Select Coffee Bean">
+                <span className="font-mono-tech text-[9px] uppercase tracking-widest text-[#D9A04A] mr-1">
+                  BEANS
+                </span>
+                {beanDeck.map((b) => {
+                  const active = snap.selectedBean === b.id;
+                  const empty = b.qty <= 0;
+                  return (
+                    <button
+                      key={b.id}
+                      type="button"
+                      onClick={() => onSelectIngredient('bean', b.id)}
+                      className={`px-2 py-0.5 rounded-sm text-[10px] font-mono-tech transition-colors cursor-pointer flex items-center gap-1.5 border ${
+                        active
+                          ? 'bg-[#D9A04A]/18 border-[#D9A04A] text-white font-bold'
+                          : 'bg-white/4 border-white/10 text-[#9CA3AF] hover:text-white hover:border-white/25'
+                      } ${empty ? 'opacity-50' : ''}`}
+                    >
+                      <span>{b.label}</span>
+                      <span className={empty ? 'text-[#EF4444]' : active ? 'text-[#D9A04A]' : 'text-white/60'}>
+                        {b.qty}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Apothecary Reagent Vial Deck */}
+              <div className="flex items-center gap-1" role="group" aria-label="Select Lab Reagent">
+                <span className="font-mono-tech text-[9px] uppercase tracking-widest text-[#00E5FF] mr-1">
+                  VIALS [Q]
+                </span>
+                {reagentDeck.map((r) => {
+                  const active = snap.selectedReagent === r.id;
+                  const empty = typeof r.qty === 'number' && r.qty <= 0;
+                  return (
+                    <button
+                      key={r.id}
+                      type="button"
+                      onClick={() => onSelectIngredient('reagent', r.id)}
+                      className={`px-2 py-0.5 rounded-sm text-[10px] font-mono-tech transition-colors cursor-pointer flex items-center gap-1.5 border ${
+                        active
+                          ? 'bg-white/12 text-white font-bold'
+                          : 'bg-white/4 border-white/10 text-[#9CA3AF] hover:text-white hover:border-white/25'
+                      } ${empty || r.stashed ? 'opacity-65' : ''}`}
+                      style={
+                        active
+                          ? { borderColor: r.accent, boxShadow: `inset 0 -2px 0 ${r.accent}` }
+                          : undefined
+                      }
+                    >
+                      <span>{r.label}</span>
+                      {typeof r.qty === 'number' && (
+                        <span style={{ color: empty ? '#EF4444' : active ? r.accent : '#9CA3AF' }}>
+                          {r.qty}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Jesse Autonomous Partner Toggle */}
+              <button
+                type="button"
+                onClick={onToggleJesseAutoPrep}
+                data-testid="toggle-jesse-autoprep"
+                title={`Jesse: ${snap.jesseStatus}${snap.jesseSlowedByJane ? ' (Slowed -50%)' : ''}`}
+                className={`px-2 py-0.5 rounded-sm border text-[10px] font-mono-tech uppercase transition-colors cursor-pointer whitespace-nowrap ${
+                  snap.jesseAutoPrep
+                    ? 'border-[#10B981]/65 bg-[#0B5D34]/45 text-[#E5F6EB] hover:bg-[#0B5D34]/65'
+                    : 'border-white/15 bg-white/5 text-[#9CA3AF] hover:text-white'
                 }`}
-              />
-              <span>{snap.boilerActive ? 'Stop [Spc]' : '2 Boil'}</span>
-            </button>
+              >
+                JESSE: {snap.jesseAutoPrep ? 'AUTO' : 'MAN'}
+              </button>
+            </div>
 
-            <button
-              type="button"
-              onClick={() => onUseStation('milk')}
-              className={`px-2 py-1.5 rounded-lg border text-[11px] font-medium flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
-                snap.nextStepStation === 'milk'
-                  ? 'bg-[#0B5D34]/75 border-[#34D399] text-white'
-                  : 'bg-white/6 hover:bg-white/12 border-white/12 text-white'
-              }`}
-            >
-              <SvgIcon id="ico-milk" className="w-3.5 h-3.5 text-[#FDE68A]" />
-              <span>3 Milk</span>
-            </button>
+            {/* Row 2: 1-5 Brew Sequence Keys + Cup Readout + Smart Next Action */}
+            <div className="flex items-center gap-1.5 flex-nowrap justify-center">
+              {/* Cup Readout + Recessed Dump */}
+              <div className="flex items-center gap-1.5 pr-2 border-r border-white/12 shrink-0">
+                <span
+                  className={`font-mono-tech text-[10px] font-bold uppercase tracking-wider min-w-[54px] ${
+                    snap.cup.burntSludge
+                      ? 'text-[#EF4444]'
+                      : snap.cup.brewed
+                        ? 'text-[#10B981]'
+                        : 'text-[#D1D5DB]'
+                  }`}
+                >
+                  {cupSummary}
+                </span>
+                {snap.cup.reagent !== 'none' && (
+                  <SvgIcon
+                    id={
+                      snap.cup.reagent === 'blue_syrup'
+                        ? 'ico-blue-crystal'
+                        : snap.cup.reagent === 'ricin_amon'
+                          ? 'ico-sparkle'
+                          : 'ico-chili-p'
+                    }
+                    className={`w-3.5 h-3.5 ${
+                      snap.cup.reagent === 'blue_syrup'
+                        ? 'text-[#00E5FF]'
+                        : snap.cup.reagent === 'ricin_amon'
+                          ? 'text-[#F59E0B]'
+                          : 'text-[#EF4444]'
+                    }`}
+                  />
+                )}
+                {snap.cup.edible && <SvgIcon id="ico-cookie" className="w-3.5 h-3.5 text-[#D9A04A]" />}
+                <button
+                  type="button"
+                  onClick={onDumpCup}
+                  disabled={!snap.cup.bean && !snap.boilerActive}
+                  aria-label="Dump Cup"
+                  title="Dump Current Cup"
+                  className={`p-1 rounded-sm border disabled:opacity-30 transition-colors cursor-pointer ${
+                    snap.nextStepStation === 'dump'
+                      ? 'border-[#EF4444] bg-[#EF4444]/25 text-[#FCA5A5]'
+                      : 'border-white/12 hover:border-[#EF4444]/60 text-[#9CA3AF] hover:text-[#EF4444]'
+                  }`}
+                >
+                  <SvgIcon id="ico-trash" className="w-3.5 h-3.5" />
+                </button>
+              </div>
 
-            <button
-              type="button"
-              onClick={() => onUseStation('pipette')}
-              className={`px-2 py-1.5 rounded-lg border text-[11px] font-medium flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
-                snap.nextStepStation === 'pipette'
-                  ? 'bg-[#0B5D34]/75 border-[#34D399] text-white'
-                  : 'bg-white/6 hover:bg-white/12 border-white/12 text-white'
-              }`}
-            >
-              <SvgIcon id={reagentIcon} className={`w-3.5 h-3.5 ${reagentColor}`} />
-              <span>4 Drop</span>
-            </button>
+              {/* Primary Smart [E] Trigger */}
+              <button
+                type="button"
+                onClick={onSmartNextStep}
+                data-testid="smart-next-step"
+                className={`px-2.5 py-1.5 rounded-sm border text-[11px] font-mono-tech font-bold transition-colors cursor-pointer whitespace-nowrap max-w-[196px] truncate shrink-0 ${
+                  snap.boilerZone === 'danger' || snap.nextStepStation === 'dump'
+                    ? 'bg-[#EF4444]/25 border-[#EF4444] text-[#FCA5A5]'
+                    : 'bg-[#00E5FF]/14 hover:bg-[#00E5FF]/24 border-[#00E5FF]/65 text-[#00E5FF]'
+                }`}
+              >
+                [E] {snap.nextStepLabel}
+              </button>
 
-            <button
-              type="button"
-              onClick={() => onUseStation('edibles')}
-              className={`px-2 py-1.5 rounded-lg border text-[11px] font-medium flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
-                snap.nextStepStation === 'edibles'
-                  ? 'bg-[#0B5D34]/75 border-[#34D399] text-white'
-                  : 'bg-white/6 hover:bg-white/12 border-white/12 text-white'
-              }`}
-            >
-              <SvgIcon id="ico-cookie" className="w-3.5 h-3.5 text-[#F59E0B]" />
-              <span>Side</span>
-            </button>
+              {/* Machined Station Keycaps 1-5 + Side */}
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onUseStation('grinder')}
+                  className={`px-2.5 py-1.5 rounded-sm text-[11px] font-display font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                    snap.nextStepStation === 'grinder'
+                      ? 'bg-[#0B5D34] border border-[#34D399] text-white'
+                      : 'lab-keycap text-white'
+                  }`}
+                >
+                  <span className="font-mono-tech text-[9px] text-[#D9A04A]">1</span>
+                  <SvgIcon id="ico-coffee-bean" className="w-3.5 h-3.5 text-[#D9A04A]" />
+                  <span>Grind</span>
+                </button>
 
-            <button
-              type="button"
-              onClick={() => onUseStation('window')}
-              className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-display font-bold uppercase tracking-wider flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
-                snap.nextStepStation === 'window' || snap.cup.brewed
-                  ? 'bg-[#0B5D34] hover:bg-[#107845] border-[#34D399]/80 text-white'
-                  : 'bg-white/6 border-white/12 text-[#9CA3AF]'
-              }`}
-            >
-              <SvgIcon id="ico-cup" className="w-3.5 h-3.5 text-[#00E5FF]" />
-              <span>5 Serve</span>
-            </button>
+                <button
+                  type="button"
+                  onClick={() => onUseStation('bunsen')}
+                  className={`px-2.5 py-1.5 rounded-sm text-[11px] font-display font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                    snap.boilerActive
+                      ? snap.boilerZone === 'danger'
+                        ? 'bg-[#EF4444] text-white border border-[#FCA5A5]'
+                        : 'bg-[#00E5FF] text-[#0A0D0E] border border-[#00E5FF]'
+                      : snap.nextStepStation === 'bunsen'
+                        ? 'bg-[#0B5D34] border border-[#34D399] text-white'
+                        : 'lab-keycap text-white'
+                  }`}
+                >
+                  <span
+                    className={`font-mono-tech text-[9px] ${
+                      snap.boilerActive && snap.boilerZone !== 'danger' ? 'text-[#0A0D0E]' : 'text-[#D9A04A]'
+                    }`}
+                  >
+                    2
+                  </span>
+                  <SvgIcon
+                    id="ico-flame"
+                    className={`w-3.5 h-3.5 ${
+                      snap.boilerActive && snap.boilerZone !== 'danger' ? 'text-[#0A0D0E]' : 'text-[#00E5FF]'
+                    }`}
+                  />
+                  <span>{snap.boilerActive ? 'Pull [Spc]' : 'Boil'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onUseStation('milk')}
+                  className={`px-2.5 py-1.5 rounded-sm text-[11px] font-display font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                    snap.nextStepStation === 'milk'
+                      ? 'bg-[#0B5D34] border border-[#34D399] text-white'
+                      : 'lab-keycap text-white'
+                  }`}
+                >
+                  <span className="font-mono-tech text-[9px] text-[#D9A04A]">3</span>
+                  <SvgIcon id="ico-milk" className="w-3.5 h-3.5 text-[#FDE68A]" />
+                  <span>Milk</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onUseStation('pipette')}
+                  className={`px-2.5 py-1.5 rounded-sm text-[11px] font-display font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                    snap.nextStepStation === 'pipette'
+                      ? 'bg-[#0B5D34] border border-[#34D399] text-white'
+                      : 'lab-keycap text-white'
+                  }`}
+                >
+                  <span className="font-mono-tech text-[9px] text-[#D9A04A]">4</span>
+                  <SvgIcon id={reagentIcon} className={`w-3.5 h-3.5 ${reagentColor}`} />
+                  <span>Drop</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onUseStation('edibles')}
+                  className={`px-2 py-1.5 rounded-sm text-[11px] font-display font-semibold flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
+                    snap.nextStepStation === 'edibles'
+                      ? 'bg-[#0B5D34] border border-[#34D399] text-white'
+                      : 'lab-keycap text-white'
+                  }`}
+                >
+                  <SvgIcon id="ico-cookie" className="w-3.5 h-3.5 text-[#D9A04A]" />
+                  <span>Side</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onUseStation('window')}
+                  className={`px-3 py-1.5 rounded-sm border text-[11px] font-display font-extrabold uppercase tracking-wider flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                    snap.nextStepStation === 'window' || snap.cup.brewed
+                      ? 'bg-[#0B5D34] hover:bg-[#107845] border-[#34D399] text-white'
+                      : 'lab-keycap text-[#9CA3AF]'
+                  }`}
+                >
+                  <span className="font-mono-tech text-[9px] text-[#00E5FF]">5</span>
+                  <SvgIcon id="ico-cup" className="w-3.5 h-3.5 text-[#00E5FF]" />
+                  <span>Serve</span>
+                </button>
+              </div>
+            </div>
           </div>
-
-          {/* Compact Bean + Reagent Loadout + Jesse Auto-Prep Toggle */}
-          <div className="flex items-center gap-1 pl-1.5 border-l border-white/12 text-[11px] shrink-0">
-            <select
-              aria-label="Select Coffee Bean"
-              value={snap.selectedBean}
-              onChange={(e) => onSelectIngredient('bean', e.target.value)}
-              className="bg-[#12171A] border border-white/15 rounded-md px-1.5 py-1 text-[#E5E7EB] cursor-pointer max-w-[106px]"
-            >
-              <option value="bulk_roast">Bulk ({snap.inventory.bulk_roast})</option>
-              {snap.unlockedItems.includes('cartel_reserve') && (
-                <option value="cartel_reserve">Cartel ({snap.inventory.cartel_reserve})</option>
-              )}
-              {snap.unlockedItems.includes('madrigal_origin') && (
-                <option value="madrigal_origin">Madrigal ({snap.inventory.madrigal_origin})</option>
-              )}
-            </select>
-
-            <select
-              aria-label="Select Lab Reagent"
-              value={snap.selectedReagent}
-              onChange={(e) => onSelectIngredient('reagent', e.target.value)}
-              className="bg-[#12171A] border border-white/15 rounded-md px-1.5 py-1 text-[#E5E7EB] cursor-pointer max-w-[116px]"
-            >
-              <option value="chili_p">Chili-P ({snap.inventory.chili_p})</option>
-              {hasBlueUnlocked && (
-                <option value="blue_syrup">
-                  {snap.blueSyrupStashed ? 'Blue (STASH)' : `Blue (${snap.inventory.blue_syrup})`}
-                </option>
-              )}
-              {snap.unlockedItems.includes('ricin_amon') && (
-                <option value="ricin_amon">Ricin ({snap.inventory.ricin_amon})</option>
-              )}
-              <option value="none">No Reagent</option>
-            </select>
-
-            <button
-              type="button"
-              onClick={onToggleJesseAutoPrep}
-              data-testid="toggle-jesse-autoprep"
-              title={`Jesse: ${snap.jesseStatus}${snap.jesseSlowedByJane ? ' (Slowed -50%)' : ''}`}
-              className={`px-2 py-1 rounded-md border text-[10px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                snap.jesseAutoPrep
-                  ? 'border-[#10B981]/50 bg-[#0B5D34]/45 text-[#E5F6EB] hover:bg-[#0B5D34]/65'
-                  : 'border-white/15 bg-white/5 text-[#9CA3AF] hover:text-white'
-              }`}
-            >
-              Jesse {snap.jesseAutoPrep ? 'Auto' : 'Man'}
-            </button>
-          </div>
-        </div>
+        )}
       </div>
     </div>
   );

@@ -77,11 +77,11 @@ export function createSubsurfacePhysicalMaterial(
   const mat = new THREE.MeshPhysicalNodeMaterial(baseParams);
   const strength = opts.sssStrength ?? 0.18;
 
-  // Lightweight wrap-diffuse + grazing Fresnel rim warmth (kept strictly below bloom threshold 0.18!)
+  // Lightweight NaN-safe wrap-diffuse + grazing Fresnel rim warmth (kept strictly below bloom threshold)
   const ndlWrap = clamp(dot(normalWorld, globalSunDirUniform).mul(0.55).add(0.45), 0.0, 1.0);
-  const ndv = abs(dot(normalView, positionViewDirection));
+  const ndv = clamp(abs(dot(normalView, positionViewDirection)), 0.0, 1.0);
   const rimScatter = pow(clamp(float(1.0).sub(ndv), 0.0, 1.0), 2.4);
-  const sssFactor = ndlWrap.mul(rimScatter.mul(0.68).add(0.32)).mul(float(strength * 0.52));
+  const sssFactor = ndlWrap.mul(rimScatter.mul(0.68).add(0.32)).mul(float(strength * 0.45));
 
   mat.emissiveNode = color(opts.sssTintHex).mul(sssFactor);
   return mat;
@@ -100,18 +100,16 @@ export interface LabGlassOptions {
 }
 
 /**
- * Optical borosilicate glass material using Schlick Fresnel grazing-angle rim boost,
- * subtle teal-green borosilicate edge tint, ior 1.47, and real transmission on ULTRA.
+ * Single-pass optical borosilicate glass using Schlick Fresnel grazing-angle rim boost,
+ * subtle teal-green edge tint, and clearcoat PMREM highlights.
+ * Avoids multi-pass scene `transmission` overhead so ULTRA remains locked at 60 FPS with zero artifacts.
  */
 export function createLabGlassMaterial(
   opts: LabGlassOptions = {}
 ): THREE.MeshPhysicalNodeMaterial {
-  const budget = getProceduralDetailBudget();
-  const useTransmission = Boolean(opts.transmissionOnUltra) && budget.preset === 'ULTRA';
-
   const baseTint = opts.tintHex ?? 0xeaf8fc;
   const edgeTint = opts.edgeTintHex ?? 0xb8ebe3;
-  const baseAlpha = opts.baseOpacity ?? 0.18;
+  const baseAlpha = opts.baseOpacity ?? 0.17;
   const edgeAlpha = opts.fresnelOpacity ?? 0.72;
 
   const mat = new THREE.MeshPhysicalNodeMaterial({
@@ -121,25 +119,15 @@ export function createLabGlassMaterial(
     ior: opts.ior ?? 1.47,
     clearcoat: 1.0,
     clearcoatRoughness: 0.05,
-    transparent: !useTransmission,
-    depthWrite: useTransmission,
+    transparent: true,
+    depthWrite: false,
     side: opts.doubleSided ? THREE.DoubleSide : THREE.FrontSide,
-    ...(useTransmission
-      ? {
-          transmission: 0.82,
-          thickness: opts.thickness ?? 0.06,
-          attenuationColor: new THREE.Color(edgeTint),
-          attenuationDistance: 0.42,
-        }
-      : {}),
   });
 
-  if (!useTransmission) {
-    const ndv = abs(dot(normalView, positionViewDirection));
-    const fresnel = pow(clamp(float(1.0).sub(ndv), 0.0, 1.0), 3.0);
-    mat.colorNode = mix(color(baseTint), color(edgeTint), fresnel.mul(0.75));
-    mat.opacityNode = mix(float(baseAlpha), float(edgeAlpha), fresnel);
-  }
+  const ndv = clamp(abs(dot(normalView, positionViewDirection)), 0.0, 1.0);
+  const fresnel = pow(clamp(float(1.0).sub(ndv), 0.0, 1.0), 3.0);
+  mat.colorNode = mix(color(baseTint), color(edgeTint), fresnel.mul(0.75));
+  mat.opacityNode = mix(float(baseAlpha), float(edgeAlpha), fresnel);
 
   return mat;
 }

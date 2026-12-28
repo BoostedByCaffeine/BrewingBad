@@ -830,16 +830,16 @@ export class RVInterior {
       this.group.add(stackedCup);
     }
     const tamperBase = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.014, 14), chromeMat);
-    tamperBase.position.set(-0.45, 1.195, -1.06);
+    tamperBase.position.set(-0.62, 1.195, -1.06);
     tamperBase.userData.lodTier = 'medium';
     const tamperHandle = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.012, 0.068, 12), darkWoodMat);
-    tamperHandle.position.set(-0.45, 1.235, -1.06);
+    tamperHandle.position.set(-0.62, 1.235, -1.06);
     tamperHandle.userData.lodTier = 'medium';
     const towel = new THREE.Mesh(
-      new THREE.BoxGeometry(0.18, 0.012, 0.13),
+      new THREE.BoxGeometry(0.16, 0.012, 0.12),
       new THREE.MeshStandardMaterial({ color: 0x263238, roughness: 0.92 })
     );
-    towel.position.set(0.08, 1.193, -1.04);
+    towel.position.set(-0.02, 1.193, -1.03);
     towel.rotation.y = 0.22;
     towel.userData.lodTier = 'high';
     this.group.add(tamperBase, tamperHandle, towel);
@@ -953,9 +953,9 @@ export class RVInterior {
       this.group.add(can, band, lid);
     }
     const scoopBowl = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.016, 0.022, 12), chromeMat);
-    scoopBowl.position.set(-0.56, 1.2, -1.04);
+    scoopBowl.position.set(-0.8, 1.2, -1.04);
     const scoopHandle = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.006, 0.012), chromeMat);
-    scoopHandle.position.set(-0.51, 1.204, -1.04);
+    scoopHandle.position.set(-0.75, 1.204, -1.04);
     scoopHandle.rotation.y = 0.38;
     this.group.add(scoopBowl, scoopHandle);
 
@@ -1064,7 +1064,7 @@ export class RVInterior {
 
     // 10. Active Ceramic/Lab Cup on Counter (Centered cleanly on rightTop X=[0.61..1.23], clear of Pipette & Edibles)
     this.cupOnCounter.name = 'RVCupOnCounter';
-    this.cupOnCounter.position.set(0.72, 1.188, -0.73);
+    this.cupOnCounter.position.set(0.74, 1.188, -0.74);
     const cupBody = new THREE.Mesh(
       new THREE.CylinderGeometry(0.058, 0.044, 0.145, 20),
       createSubsurfacePhysicalMaterial({

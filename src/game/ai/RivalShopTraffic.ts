@@ -8,6 +8,7 @@ import {
   evaluateShopAttraction,
   type RivalCompetitionInput,
 } from './rivalCompetition';
+import type { NPCSeparationSolver, SeparationOutput } from './NPCSeparationSolver';
 
 type RivalShopperState = 'walking_to_krazy' | 'queued_at_krazy' | 'leaving_krazy' | 'defecting_to_rv';
 
@@ -74,10 +75,19 @@ export class RivalShopTraffic {
   private callbacks: RivalTrafficCallbacks;
 
   private readonly bubbleAnchor = new THREE.Vector3(6.85, 2.78, -1.55);
+  private readonly _steerOut: SeparationOutput = { vx: 0, vz: 0 };
+  private readonly _hardPos = { x: 0, z: 0 };
 
   constructor(callbacks: RivalTrafficCallbacks) {
     this.group.name = 'RivalShopTraffic';
     this.callbacks = callbacks;
+  }
+
+  registerForSeparation(solver: NPCSeparationSolver): void {
+    for (let i = 0; i < this.shoppers.length; i++) {
+      const s = this.shoppers[i];
+      solver.registerAgent(s.id, s.x, s.z, 0.44, s.state !== 'queued_at_krazy');
+    }
   }
 
   private createCarriedSnack(): THREE.Group {
@@ -224,7 +234,8 @@ export class RivalShopTraffic {
     elapsed: number,
     stageId: number,
     activeGameplay: boolean,
-    competitionInput: RivalCompetitionInput
+    competitionInput: RivalCompetitionInput,
+    separationSolver?: NPCSeparationSolver
   ): void {
     if (stageId !== 1) return;
 
@@ -263,7 +274,7 @@ export class RivalShopTraffic {
         const dx = s.targetX - s.x;
         const dz = s.targetZ - s.z;
         const dist = Math.hypot(dx, dz);
-        if (dist < 0.14) {
+        if (dist < 0.16) {
           s.x = s.targetX;
           s.z = s.targetZ;
           s.state = 'queued_at_krazy';
@@ -271,9 +282,17 @@ export class RivalShopTraffic {
           s.rig.group.rotation.y = s.faceAngle;
         } else {
           const speed = 1.48;
-          s.x += (dx / dist) * speed * dt;
-          s.z += (dz / dist) * speed * dt;
-          s.rig.group.rotation.y = Math.atan2(dx, dz);
+          if (separationSolver) {
+            separationSolver.computeSteeredVelocity(s.id, s.x, s.z, dx / dist, dz / dist, 0.44, speed, this._steerOut);
+            separationSolver.resolveHardPosition(s.id, s.x + this._steerOut.vx * dt, s.z + this._steerOut.vz * dt, 0.44, this._hardPos);
+            s.x = this._hardPos.x;
+            s.z = this._hardPos.z;
+            s.rig.group.rotation.y = Math.atan2(this._steerOut.vx, this._steerOut.vz);
+          } else {
+            s.x += (dx / dist) * speed * dt;
+            s.z += (dz / dist) * speed * dt;
+            s.rig.group.rotation.y = Math.atan2(dx, dz);
+          }
         }
       } else if (s.state === 'queued_at_krazy') {
         // Gentle idle head turn toward Krazy Cake counter
@@ -285,6 +304,7 @@ export class RivalShopTraffic {
             s.state = 'leaving_krazy';
             s.slotIndex = -1;
             s.carriedDonut.visible = true;
+            s.rig.setExpression?.('delighted');
             const exit = EXIT_POINTS[this.rivalSalesCount % EXIT_POINTS.length];
             s.targetX = exit.x;
             s.targetZ = exit.z;
@@ -300,26 +320,43 @@ export class RivalShopTraffic {
         const dx = s.targetX - s.x;
         const dz = s.targetZ - s.z;
         const dist = Math.hypot(dx, dz);
-        if (dist < 0.35) {
+        if (dist < 0.42) {
           toRemove.push(s.id);
         } else {
           const speed = 1.55;
-          s.x += (dx / dist) * speed * dt;
-          s.z += (dz / dist) * speed * dt;
-          s.rig.group.rotation.y = Math.atan2(dx, dz);
+          if (separationSolver) {
+            separationSolver.computeSteeredVelocity(s.id, s.x, s.z, dx / dist, dz / dist, 0.44, speed, this._steerOut);
+            separationSolver.resolveHardPosition(s.id, s.x + this._steerOut.vx * dt, s.z + this._steerOut.vz * dt, 0.44, this._hardPos);
+            s.x = this._hardPos.x;
+            s.z = this._hardPos.z;
+            s.rig.group.rotation.y = Math.atan2(this._steerOut.vx, this._steerOut.vz);
+          } else {
+            s.x += (dx / dist) * speed * dt;
+            s.z += (dz / dist) * speed * dt;
+            s.rig.group.rotation.y = Math.atan2(dx, dz);
+          }
         }
       } else if (s.state === 'defecting_to_rv') {
         const dx = s.targetX - s.x;
         const dz = s.targetZ - s.z;
         const dist = Math.hypot(dx, dz);
-        if (dist < 0.45) {
+        if (dist < 0.5) {
           toRemove.push(s.id);
           this.callbacks.onPoachedToRV('Desert Regular');
         } else {
           const speed = 1.95;
-          s.x += (dx / dist) * speed * dt;
-          s.z += (dz / dist) * speed * dt;
-          s.rig.group.rotation.y = Math.atan2(dx, dz);
+          s.rig.setExpression?.('eager');
+          if (separationSolver) {
+            separationSolver.computeSteeredVelocity(s.id, s.x, s.z, dx / dist, dz / dist, 0.44, speed, this._steerOut);
+            separationSolver.resolveHardPosition(s.id, s.x + this._steerOut.vx * dt, s.z + this._steerOut.vz * dt, 0.44, this._hardPos);
+            s.x = this._hardPos.x;
+            s.z = this._hardPos.z;
+            s.rig.group.rotation.y = Math.atan2(this._steerOut.vx, this._steerOut.vz);
+          } else {
+            s.x += (dx / dist) * speed * dt;
+            s.z += (dz / dist) * speed * dt;
+            s.rig.group.rotation.y = Math.atan2(dx, dz);
+          }
         }
       }
 

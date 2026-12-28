@@ -69,8 +69,11 @@ import { setProceduralDetailPreset } from '../core/ProceduralPBRFactory';
 import { RVInterior } from './RVInterior';
 import { DesertCompanions } from './DesertCompanions';
 import { SecretCats } from './SecretCats';
+import { GrinderStation } from '../stations/GrinderStation';
+import { BunsenBoiler } from '../stations/BunsenBoiler';
 import { PipetteRack } from '../stations/PipetteRack';
 import { EdiblesStation } from '../stations/EdiblesStation';
+import { NPCSeparationSolver } from '../ai/NPCSeparationSolver';
 import { DEAInspectionManager } from '../systems/DEAInspectionManager';
 import { createGoldLowriderRig } from '../assets/characters/tucoSalamancafe';
 import { Stage1Desert } from './backdrops/Stage1Desert';
@@ -138,12 +141,21 @@ test('Phase 0 Audit: RV Interior shelves, Blue Jar, active cup, dashboard & comp
   const rv = new RVInterior();
   const companions = new DesertCompanions();
   const cats = new SecretCats();
+  const grinder = new GrinderStation();
+  const bunsen = new BunsenBoiler();
   const pipette = new PipetteRack();
   const edibles = new EdiblesStation();
 
   companions.syncUnlocked(['cartel_tortoise', 'junkyard_cat', 'coyote_pup']);
   cats.syncUnlocked(['pixelilo', 'lilo_3d']);
-  rv.group.add(companions.group, pipette.pipetteGroup, edibles.group);
+  rv.group.add(
+    companions.group,
+    grinder.group,
+    bunsen.group,
+    pipette.milkGroup,
+    pipette.pipetteGroup,
+    edibles.group
+  );
   rv.group.updateWorldMatrix(true, true);
   cats.group.updateWorldMatrix(true, true);
 
@@ -153,13 +165,30 @@ test('Phase 0 Audit: RV Interior shelves, Blue Jar, active cup, dashboard & comp
   assert.equal(boxesOverlap(blueJar, overCab, 0.005), false, 'Blue Jar must not clip into overhead cabinet');
   assert.ok(blueJar.min.y >= overShelf.max.y - 0.01, 'Blue Jar must rest on top of overhead shelf');
 
-  // Active cup sits strictly within right stainless counter and clear of Pipette & Edibles
+  // Active cup sits strictly within right stainless counter and clear of all stations
   const rightTop = worldBox(rv.group.getObjectByName('RVRightCounterTop')!);
   const cup = visibleMeshBox(rv.cupOnCounter);
   assert.ok(cup.min.x >= rightTop.min.x, `Cup min.x (${cup.min.x}) hangs off counter edge (${rightTop.min.x})`);
   assert.ok(cup.max.x <= rightTop.max.x, `Cup max.x (${cup.max.x}) exceeds right counter`);
-  assert.equal(boxesOverlap(cup, visibleMeshBox(pipette.pipetteGroup), 0.005), false, 'Cup clips PipetteRack');
-  assert.equal(boxesOverlap(cup, visibleMeshBox(edibles.group), 0.005), false, 'Cup clips EdiblesStation');
+
+  // Pairwise zero-collision audit across ALL RV lab counter stations
+  const stations: { name: string; box: THREE.Box3 }[] = [
+    { name: 'GrinderStation', box: visibleMeshBox(grinder.group) },
+    { name: 'BunsenBoiler', box: visibleMeshBox(bunsen.group) },
+    { name: 'MilkSteamer', box: visibleMeshBox(pipette.milkGroup) },
+    { name: 'PipetteRack', box: visibleMeshBox(pipette.pipetteGroup) },
+    { name: 'CupOnCounter', box: cup },
+    { name: 'EdiblesStation', box: visibleMeshBox(edibles.group) },
+  ];
+  for (let i = 0; i < stations.length; i++) {
+    for (let j = i + 1; j < stations.length; j++) {
+      assert.equal(
+        boxesOverlap(stations[i].box, stations[j].box, 0.008),
+        false,
+        `${stations[i].name} collides with ${stations[j].name}`
+      );
+    }
+  }
 
   // Dashboard stereo & companions sit cleanly on top of dashPad without sinking or colliding
   const dashPad = worldBox(rv.group.getObjectByName('RVDashPad')!);
@@ -423,15 +452,61 @@ test('Phase 0 Audit: Stage 4 islands, cart corrals, wheel stops, parked vehicles
   dea.dispose();
 });
 
-test('Phase 0 Audit: Exterior RV window 4-lane NPC & vehicle positions stay cleanly separated', () => {
+test('Phase 0 Audit: Exterior RV window 4-lane NPC & Express Curb positions stay cleanly separated', () => {
   const customer = new THREE.Vector2(1.88, -0.22);
   const hank = new THREE.Vector2(2.48, -0.82);
   const jane = new THREE.Vector2(2.55, 1.35);
   const sprout = new THREE.Vector2(2.55, 0.58);
-  const runnerWait = new THREE.Vector2(3.78, 0.22);
+  const runnerExpressCurb = new THREE.Vector2(3.65, 2.25);
 
   assert.ok(customer.distanceTo(hank) > 0.78, 'Customer and Hank lanes overlap');
   assert.ok(customer.distanceTo(jane) > 1.5, 'Customer and Jane lanes overlap');
-  assert.ok(jane.distanceTo(runnerWait) > 1.4, 'Jane motorcycle and Street Runner lane overlap');
-  assert.ok(sprout.distanceTo(runnerWait) > 1.1, 'Desert Sprout and Street Runner lane overlap');
+  assert.ok(customer.distanceTo(runnerExpressCurb) > 2.5, 'Customer and Express Curb runner overlap');
+  assert.ok(jane.distanceTo(runnerExpressCurb) > 1.4, 'Jane motorcycle and Express Curb runner overlap');
+  assert.ok(sprout.distanceTo(runnerExpressCurb) > 1.5, 'Desert Sprout and Express Curb runner overlap');
+});
+
+test('Phase 4 Audit: NPCSeparationSolver keeps head-on pedestrians from ghosting through each other', () => {
+  const solver = new NPCSeparationSolver();
+  const a = { id: 'npc-a', x: 2.5, z: -2.0, tx: 2.5, tz: 2.0 };
+  const b = { id: 'npc-b', x: 2.5, z: 2.0, tx: 2.5, tz: -2.0 };
+  const radius = 0.44;
+  const dt = 0.033;
+  const velA = { vx: 0, vz: 0 };
+  const velB = { vx: 0, vz: 0 };
+  const posOut = { x: 0, z: 0 };
+
+  let minObservedDist = Infinity;
+  for (let step = 0; step < 120; step++) {
+    solver.clearFrame();
+    solver.registerAgent(a.id, a.x, a.z, radius, true);
+    solver.registerAgent(b.id, b.x, b.z, radius, true);
+
+    const dax = a.tx - a.x;
+    const daz = a.tz - a.z;
+    const daLen = Math.hypot(dax, daz) || 1;
+    solver.computeSteeredVelocity(a.id, a.x, a.z, dax / daLen, daz / daLen, radius, 1.8, velA);
+
+    const dbx = b.tx - b.x;
+    const dbz = b.tz - b.z;
+    const dbLen = Math.hypot(dbx, dbz) || 1;
+    solver.computeSteeredVelocity(b.id, b.x, b.z, dbx / dbLen, dbz / dbLen, radius, 1.8, velB);
+
+    solver.resolveHardPosition(a.id, a.x + velA.vx * dt, a.z + velA.vz * dt, radius, posOut);
+    a.x = posOut.x;
+    a.z = posOut.z;
+
+    solver.resolveHardPosition(b.id, b.x + velB.vx * dt, b.z + velB.vz * dt, radius, posOut);
+    b.x = posOut.x;
+    b.z = posOut.z;
+
+    const d = Math.hypot(a.x - b.x, a.z - b.z);
+    if (d < minObservedDist) minObservedDist = d;
+  }
+
+  assert.ok(
+    minObservedDist >= radius * 1.9,
+    `Head-on NPCs clipped too close: minObservedDist=${minObservedDist.toFixed(3)}m`
+  );
+  assert.ok(a.z > 0.5 && b.z < -0.5, 'Head-on NPCs should sidestep cleanly past each other without deadlocking');
 });

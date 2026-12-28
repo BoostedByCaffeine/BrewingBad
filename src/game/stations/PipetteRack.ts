@@ -3,6 +3,8 @@ import { color, float, mix, oscSine, positionLocal, time } from 'three/tsl';
 import { createContactShadowDisc, disposeObject3D } from '../core/disposeUtils';
 import { createBrushedSteelPBRMaterial, createWoodPBRMaterial } from '../core/ProceduralPBRFactory';
 import { createLabGlassMaterial, createSubsurfacePhysicalMaterial } from '../core/TSLMaterialEnhancers';
+import { SpringDamper1D } from '../core/MicroPhysics';
+import type { ReagentId } from '../types';
 
 export class PipetteRack {
   public readonly milkGroup = new THREE.Group();
@@ -11,70 +13,132 @@ export class PipetteRack {
   private pipetteGlowRing: THREE.Mesh;
   private blueSyrupBottleGroup = new THREE.Group();
   private ricinAmonBottleGroup = new THREE.Group();
+  private wandPivot = new THREE.Group();
+  private pitcherPivot = new THREE.Group();
+  private pitcherFoamMesh: THREE.Mesh;
+  private milkPourRibbon: THREE.Mesh;
+  private milkPourMat: THREE.MeshStandardMaterial;
+  private pressureNeedlePivot = new THREE.Group();
+  private animatedDropper = new THREE.Group();
+  private dropperLiquidMat: THREE.MeshStandardMaterial;
+  private readonly wandSpring = new SpringDamper1D(68, 7.5, 0.7);
+  private readonly pitcherTiltSpring = new SpringDamper1D(55, 6.8, 0.8);
+  private readonly pressureSpring = new SpringDamper1D(80, 6.2, 2.2);
   private steamWandPulse = 0;
   private dropPulse = 0;
+  private activeDropReagent: ReagentId = 'blue_syrup';
 
   constructor() {
-    // 1. Flagship Commercial Milk Steamer & Mini-Carafe Station (Center-Right counter)
-    this.milkGroup.position.set(0.38, 1.185, -1.28);
+    // 1. Commercial Milk Steamer & Articulated Pitcher Station (Center-Right counter, clear of Bunsen & Pipette)
+    this.milkGroup.name = 'MilkSteamerStation';
+    this.milkGroup.position.set(0.3, 1.188, -1.32);
 
     const chromeMat = createBrushedSteelPBRMaterial({ color: 0xdce2e8, roughness: 0.18, metalness: 0.92 });
     const darkMat = new THREE.MeshStandardMaterial({ color: 0x1b2025, roughness: 0.44, metalness: 0.56 });
-    const brassMat = new THREE.MeshStandardMaterial({ color: 0xc89a48, roughness: 0.3, metalness: 0.85 });
+    const brassMat = new THREE.MeshStandardMaterial({ color: 0xc89a48, roughness: 0.28, metalness: 0.88 });
+    const glassMat = createLabGlassMaterial({
+      tintHex: 0xeef8fc,
+      edgeTintHex: 0xc2ebe6,
+      baseOpacity: 0.22,
+      fresnelOpacity: 0.72,
+      roughness: 0.06,
+    });
 
-    const body = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.34, 0.24), chromeMat);
+    const body = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.34, 0.23), chromeMat);
     body.position.y = 0.175;
     body.castShadow = true;
-    const baseTray = new THREE.Mesh(new THREE.BoxGeometry(0.27, 0.028, 0.28), darkMat);
-    baseTray.position.y = 0.014;
-    const cap = new THREE.Mesh(new THREE.BoxGeometry(0.255, 0.032, 0.255), darkMat);
+    const baseTray = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.026, 0.26), darkMat);
+    baseTray.position.y = 0.013;
+    const cap = new THREE.Mesh(new THREE.BoxGeometry(0.252, 0.03, 0.242), darkMat);
     cap.position.y = 0.355;
 
-    // Top cup-warming chrome rail
-    const railL = new THREE.Mesh(new THREE.CylinderGeometry(0.005, 0.005, 0.22, 6), chromeMat);
+    // Brass corner accent rails + top cup-warming rail
+    for (const bx of [-0.118, 0.118]) {
+      const brassStrip = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.33, 8), brassMat);
+      brassStrip.position.set(bx, 0.175, 0.114);
+      this.milkGroup.add(brassStrip);
+    }
+
+    const railL = new THREE.Mesh(new THREE.CylinderGeometry(0.005, 0.005, 0.2, 6), chromeMat);
     railL.rotation.x = Math.PI / 2;
-    railL.position.set(-0.11, 0.395, 0);
+    railL.position.set(-0.105, 0.39, 0);
     railL.userData.lodTier = 'high';
     const railR = railL.clone();
-    railR.position.x = 0.11;
+    railR.position.x = 0.105;
     railR.userData.lodTier = 'high';
-    const railBack = new THREE.Mesh(new THREE.CylinderGeometry(0.005, 0.005, 0.22, 6), chromeMat);
+    const railBack = new THREE.Mesh(new THREE.CylinderGeometry(0.005, 0.005, 0.21, 6), chromeMat);
     railBack.rotation.z = Math.PI / 2;
-    railBack.position.set(0, 0.395, -0.11);
+    railBack.position.set(0, 0.39, -0.1);
     railBack.userData.lodTier = 'high';
 
-    // Front steam pressure gauge & rotary valve knob
+    // Front steam pressure gauge with live spring-damped needle + rotary valve knob
     const pressureBezel = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.018, 16), brassMat);
     pressureBezel.rotation.x = Math.PI / 2;
-    pressureBezel.position.set(-0.04, 0.255, 0.122);
+    pressureBezel.position.set(-0.04, 0.255, 0.118);
     const pressureDial = new THREE.Mesh(
       new THREE.CircleGeometry(0.026, 14),
       new THREE.MeshStandardMaterial({ color: 0xf5efe2, roughness: 0.5 })
     );
-    pressureDial.position.set(-0.04, 0.255, 0.132);
+    pressureDial.position.set(-0.04, 0.255, 0.128);
+    this.pressureNeedlePivot.position.set(-0.04, 0.255, 0.13);
+    const pNeedle = new THREE.Mesh(
+      new THREE.BoxGeometry(0.0035, 0.02, 0.002),
+      new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.3 })
+    );
+    pNeedle.position.y = 0.008;
+    this.pressureNeedlePivot.add(pNeedle);
+
     const steamKnob = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.028, 0.03, 12), darkMat);
     steamKnob.rotation.x = Math.PI / 2;
-    steamKnob.position.set(0.07, 0.285, 0.128);
+    steamKnob.position.set(0.07, 0.285, 0.122);
 
-    // Articulated stainless steam wand + rubber anti-burn sleeve
+    // Articulated swiveling stainless steam wand pivoting from upper ball-joint
+    this.wandPivot.position.set(0.075, 0.255, 0.11);
     const wandCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(0.075, 0.255, 0.11),
-      new THREE.Vector3(0.115, 0.18, 0.155),
-      new THREE.Vector3(0.09, 0.08, 0.155),
+      new THREE.Vector3(0, 0, 0),
+      new THREE.Vector3(0.032, -0.075, 0.042),
+      new THREE.Vector3(0.008, -0.17, 0.044),
     ]);
-    const wand = new THREE.Mesh(new THREE.TubeGeometry(wandCurve, 14, 0.0075, 8, false), chromeMat);
-    const burnGrip = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.011, 0.04, 10), darkMat);
-    burnGrip.position.set(0.108, 0.195, 0.145);
+    const wand = new THREE.Mesh(new THREE.TubeGeometry(wandCurve, 14, 0.007, 8, false), chromeMat);
+    const burnGrip = new THREE.Mesh(new THREE.CylinderGeometry(0.0105, 0.0105, 0.038, 10), darkMat);
+    burnGrip.position.set(0.028, -0.06, 0.034);
     burnGrip.rotation.x = 0.35;
+    this.wandPivot.add(wand, burnGrip);
 
-    // Flared stainless frothing pitcher with handle
-    const pitcher = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.058, 0.132, 18), chromeMat);
-    pitcher.position.set(0.085, 0.08, 0.155);
-    const pitcherHandle = new THREE.Mesh(new THREE.TorusGeometry(0.032, 0.006, 6, 12, Math.PI * 1.2), chromeMat);
-    pitcherHandle.position.set(0.135, 0.085, 0.155);
+    // Articulated frothing pitcher with rising microfoam + animated pour ribbon
+    this.pitcherPivot.position.set(0.075, 0.08, 0.152);
+    const pitcherPts = [
+      new THREE.Vector2(0.0, -0.066),
+      new THREE.Vector2(0.056, -0.066),
+      new THREE.Vector2(0.052, 0.0),
+      new THREE.Vector2(0.044, 0.066),
+    ];
+    const pitcher = new THREE.Mesh(new THREE.LatheGeometry(pitcherPts, 20), chromeMat);
+    const pitcherHandle = new THREE.Mesh(new THREE.TorusGeometry(0.03, 0.0055, 6, 12, Math.PI * 1.2), chromeMat);
+    pitcherHandle.position.set(0.048, 0.004, 0);
     pitcherHandle.rotation.z = -Math.PI * 0.6;
+    this.pitcherFoamMesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.041, 0.042, 0.014, 16),
+      new THREE.MeshStandardMaterial({ color: 0xfbf4e8, roughness: 0.58 })
+    );
+    this.pitcherFoamMesh.position.y = 0.036;
+    this.pitcherPivot.add(pitcher, pitcherHandle, this.pitcherFoamMesh);
 
-    // Printed milk carton beside steamer
+    const milkArcCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0.115, 0.15, 0.165),
+      new THREE.Vector3(0.185, 0.11, 0.21),
+      new THREE.Vector3(0.22, 0.03, 0.25),
+    ]);
+    this.milkPourMat = new THREE.MeshStandardMaterial({
+      color: 0xfaf2e3,
+      roughness: 0.32,
+      transparent: true,
+      opacity: 0.92,
+    });
+    this.milkPourRibbon = new THREE.Mesh(new THREE.TubeGeometry(milkArcCurve, 12, 0.006, 8, false), this.milkPourMat);
+    this.milkPourRibbon.visible = false;
+
+    // Printed milk carton tucked cleanly left of steamer (clear of Bunsen by >14cm)
     const cartonCanvas = document.createElement('canvas');
     cartonCanvas.width = 128;
     cartonCanvas.height = 192;
@@ -93,30 +157,30 @@ export class PipetteRack {
     cartonTex.colorSpace = THREE.SRGBColorSpace;
 
     const carton = new THREE.Mesh(
-      new THREE.BoxGeometry(0.076, 0.175, 0.076),
+      new THREE.BoxGeometry(0.074, 0.172, 0.074),
       createSubsurfacePhysicalMaterial({
         map: cartonTex,
         color: 0xffffff,
         roughness: 0.56,
         sssTintHex: 0xffe8c2,
-        sssStrength: 0.16,
+        sssStrength: 0.15,
       })
     );
-    carton.position.set(-0.16, 0.09, 0.06);
+    carton.position.set(-0.17, 0.088, 0.05);
     const cartonPeak = new THREE.Mesh(
-      new THREE.ConeGeometry(0.052, 0.042, 4),
+      new THREE.ConeGeometry(0.051, 0.04, 4),
       new THREE.MeshStandardMaterial({ color: 0x1d63b8, roughness: 0.6 })
     );
     cartonPeak.rotation.y = Math.PI / 4;
-    cartonPeak.position.set(-0.16, 0.198, 0.06);
+    cartonPeak.position.set(-0.17, 0.194, 0.05);
 
-    const milkShadow = createContactShadowDisc(0.22, 0.34);
-    milkShadow.position.set(-0.02, 0.004, 0.02);
+    const milkShadow = createContactShadowDisc(0.21, 0.28);
+    milkShadow.position.set(-0.02, 0.003, 0.02);
     milkShadow.userData.lowMediumContactShadow = true;
     this.milkGroup.add(milkShadow);
 
     this.milkGlowRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.15, 0.195, 24),
+      new THREE.RingGeometry(0.145, 0.185, 24),
       new THREE.MeshStandardMaterial({
         color: 0x10b981,
         emissive: 0x10b981,
@@ -125,11 +189,11 @@ export class PipetteRack {
       })
     );
     this.milkGlowRing.rotation.x = -Math.PI / 2;
-    this.milkGlowRing.position.y = 0.008;
+    this.milkGlowRing.position.y = 0.007;
     this.milkGlowRing.visible = false;
 
     const milkHit = new THREE.Mesh(
-      new THREE.BoxGeometry(0.48, 0.46, 0.44),
+      new THREE.BoxGeometry(0.46, 0.44, 0.42),
       new THREE.MeshBasicMaterial({ visible: false })
     );
     milkHit.position.y = 0.2;
@@ -142,33 +206,37 @@ export class PipetteRack {
       railBack,
       pressureBezel,
       pressureDial,
+      this.pressureNeedlePivot,
       steamKnob,
-      wand,
-      burnGrip,
-      pitcher,
-      pitcherHandle,
+      this.wandPivot,
+      this.pitcherPivot,
+      this.milkPourRibbon,
       carton,
       cartonPeak,
       this.milkGlowRing,
       milkHit
     );
 
-    // 2. Walnut Chemistry Pipette Rack (Right counter: Chili-P Shaker + Emissive Blue Crysta-Syrup + Amber Ricin-amon Dust)
-    this.pipetteGroup.position.set(0.88, 1.185, -1.04);
+    // 2. Walnut Chemistry Pipette Rack (Right counter: X=[0.85..0.99], Z=[-1.38..-0.94], wide clearance from Cup & Milk)
+    this.pipetteGroup.name = 'PipetteRackStation';
+    this.pipetteGroup.position.set(0.92, 1.188, -1.16);
     this.pipetteGroup.rotation.y = -Math.PI / 2;
 
     const rackWood = createWoodPBRMaterial({ baseHex: '#6F492A', grainHex: '#3B2312', plankCount: 4, roughness: 0.72 });
-    const basePlank = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.028, 0.14), rackWood);
+    const basePlank = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.028, 0.135), rackWood);
     basePlank.position.y = 0.014;
-    const topRail = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.022, 0.1), rackWood);
+    const topRail = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.022, 0.095), rackWood);
     topRail.position.y = 0.145;
     const postL = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.155, 0.065), rackWood);
-    postL.position.set(-0.21, 0.078, 0);
+    postL.position.set(-0.2, 0.078, 0);
     const postR = postL.clone();
-    postR.position.x = 0.21;
-    this.pipetteGroup.add(basePlank, topRail, postL, postR);
+    postR.position.x = 0.2;
+    const brassTieRod = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.004, 0.42, 8), brassMat);
+    brassTieRod.rotation.z = Math.PI / 2;
+    brassTieRod.position.set(0, 0.105, 0.048);
+    this.pipetteGroup.add(basePlank, topRail, postL, postR, brassTieRod);
 
-    // Chili-P Red Spice Shaker with ribbed glass & perforated chrome cap
+    // Chili-P Red Spice Shaker
     const chiliGlass = new THREE.Mesh(
       new THREE.CylinderGeometry(0.032, 0.035, 0.16, 14),
       new THREE.MeshStandardMaterial({
@@ -187,7 +255,7 @@ export class PipetteRack {
     );
     chiliLabel.position.set(-0.125, 0.095, 0);
 
-    // TSL Emissive Blue Crysta-Syrup Reagent Bottle + Dropper Bulb (stashable under floorboards!)
+    // TSL Emissive Blue Crysta-Syrup Reagent Bottle + Dropper Bulb
     const blueSyrupMat = new THREE.MeshPhysicalNodeMaterial({ roughness: 0.1, clearcoat: 1.0 });
     const swirl = oscSine(time.mul(3.4).add(positionLocal.y.mul(28.0)));
     const cyanColor = mix(color(0x0088cc), color(0x00e5ff), swirl);
@@ -203,7 +271,7 @@ export class PipetteRack {
     bulb.position.set(-0.015, 0.224, 0);
     this.blueSyrupBottleGroup.add(blueVial, collar, bulb);
 
-    // Amber Ricin-amon Dust Contraband Apothecary Bottle (Part 2 Stage 3)
+    // Amber Ricin-amon Dust Apothecary Bottle
     const ricinMat = new THREE.MeshStandardMaterial({
       color: 0xd97706,
       emissive: 0x92400e,
@@ -221,29 +289,39 @@ export class PipetteRack {
     ricinBand.position.set(0.09, 0.096, 0);
     this.ricinAmonBottleGroup.add(ricinJar, ricinStopper, ricinBand);
 
-    // Extra borosilicate test tube with rubber stopper (trimmed on MEDIUM/LOW via lodTier)
-    const tubeGlass = createLabGlassMaterial({
-      tintHex: 0x9cf4ff,
-      edgeTintHex: 0x67e8f9,
-      baseOpacity: 0.24,
-      fresnelOpacity: 0.78,
-      roughness: 0.06,
-    });
-    const labTube1 = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.18, 10), tubeGlass);
-    labTube1.position.set(0.17, 0.115, 0);
+    // Borosilicate test tube
+    const labTube1 = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.18, 10), glassMat);
+    labTube1.position.set(0.165, 0.115, 0);
     labTube1.userData.lodTier = 'high';
     const cork1 = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.012, 0.022, 8), rackWood);
-    cork1.position.set(0.17, 0.21, 0);
+    cork1.position.set(0.165, 0.21, 0);
     cork1.userData.lodTier = 'high';
 
-    const pipShadow = createContactShadowDisc(0.20, 0.32);
-    pipShadow.scale.set(1.08, 0.42, 1);
-    pipShadow.position.y = 0.004;
+    // Animated lifting glass pipette dropper (lifts & squeezes on dosing!)
+    this.dropperLiquidMat = new THREE.MeshStandardMaterial({
+      color: 0x00e5ff,
+      emissive: 0x00e5ff,
+      emissiveIntensity: 1.6,
+      roughness: 0.15,
+    });
+    const dropperStem = new THREE.Mesh(new THREE.CylinderGeometry(0.005, 0.0025, 0.12, 10), glassMat);
+    const dropperLiquid = new THREE.Mesh(new THREE.CylinderGeometry(0.0036, 0.002, 0.055, 8), this.dropperLiquidMat);
+    dropperLiquid.position.y = -0.022;
+    const dropperBulb = new THREE.Mesh(new THREE.SphereGeometry(0.014, 10, 8), darkMat);
+    dropperBulb.scale.set(0.85, 1.35, 0.85);
+    dropperBulb.position.y = 0.068;
+    this.animatedDropper.add(dropperStem, dropperLiquid, dropperBulb);
+    this.animatedDropper.visible = false;
+    this.pipetteGroup.add(this.animatedDropper);
+
+    const pipShadow = createContactShadowDisc(0.2, 0.26);
+    pipShadow.scale.set(1.06, 0.4, 1);
+    pipShadow.position.y = 0.003;
     pipShadow.userData.lowMediumContactShadow = true;
     this.pipetteGroup.add(pipShadow);
 
     this.pipetteGlowRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.16, 0.21, 24),
+      new THREE.RingGeometry(0.155, 0.2, 24),
       new THREE.MeshStandardMaterial({
         color: 0x00e5ff,
         emissive: 0x00e5ff,
@@ -252,11 +330,11 @@ export class PipetteRack {
       })
     );
     this.pipetteGlowRing.rotation.x = -Math.PI / 2;
-    this.pipetteGlowRing.position.y = 0.008;
+    this.pipetteGlowRing.position.y = 0.007;
     this.pipetteGlowRing.visible = false;
 
     const pipHit = new THREE.Mesh(
-      new THREE.BoxGeometry(0.54, 0.36, 0.34),
+      new THREE.BoxGeometry(0.5, 0.36, 0.3),
       new THREE.MeshBasicMaterial({ visible: false })
     );
     pipHit.position.y = 0.15;
@@ -274,11 +352,16 @@ export class PipetteRack {
   }
 
   triggerMilkPulse(): void {
-    this.steamWandPulse = 0.4;
+    this.steamWandPulse = 0.85;
+    this.pressureSpring.impulse(-4.5);
   }
 
-  triggerDropPulse(): void {
-    this.dropPulse = 0.35;
+  triggerDropPulse(reagent: ReagentId = 'blue_syrup'): void {
+    this.dropPulse = 0.55;
+    this.activeDropReagent = reagent;
+    const hex = reagent === 'blue_syrup' ? 0x00e5ff : reagent === 'ricin_amon' ? 0xf59e0b : 0xef4444;
+    this.dropperLiquidMat.color.setHex(hex);
+    this.dropperLiquidMat.emissive.setHex(hex);
   }
 
   setMilkHighlight(active: boolean): void {
@@ -298,18 +381,44 @@ export class PipetteRack {
   }
 
   update(dt: number, elapsed: number): void {
-    if (this.steamWandPulse > 0) {
+    // Steaming wand swivel + pitcher tilt + pressure gauge spike + milk pour ribbon
+    const steaming = this.steamWandPulse > 0;
+    const pouringPhase = this.steamWandPulse > 0 && this.steamWandPulse < 0.42;
+    if (steaming) {
       this.steamWandPulse = Math.max(0, this.steamWandPulse - dt);
-      this.milkGroup.position.y = 1.185 + Math.sin(elapsed * 45) * 0.004;
-    } else {
-      this.milkGroup.position.y = 1.185;
     }
 
+    const wandTarget = steaming && !pouringPhase ? 0.24 : 0;
+    this.wandPivot.rotation.x = this.wandSpring.step(dt, wandTarget);
+
+    const pitcherTiltTarget = pouringPhase ? -0.48 : 0;
+    const tilt = this.pitcherTiltSpring.step(dt, pitcherTiltTarget);
+    this.pitcherPivot.rotation.z = tilt;
+    this.pitcherPivot.position.y = 0.08 + Math.abs(tilt) * 0.085;
+    this.pitcherFoamMesh.position.y = 0.036 + (steaming ? 0.018 : 0);
+    this.pitcherFoamMesh.rotation.y += dt * (steaming ? 5.5 : 0.4);
+
+    this.milkPourRibbon.visible = pouringPhase;
+    if (pouringPhase) {
+      const s = 0.85 + Math.sin(elapsed * 34) * 0.15;
+      this.milkPourRibbon.scale.set(s, 1, s);
+      this.milkPourMat.opacity = Math.min(0.92, (this.steamWandPulse / 0.16) * 0.92);
+    }
+
+    const pressureTarget = steaming ? -1.4 : 0.7;
+    this.pressureNeedlePivot.rotation.z = this.pressureSpring.step(dt, pressureTarget);
+
+    // Animated lifting glass pipette dropper arc
     if (this.dropPulse > 0) {
       this.dropPulse = Math.max(0, this.dropPulse - dt);
-      this.pipetteGroup.position.y = 1.185 + Math.sin(this.dropPulse * 14) * 0.012;
+      const t = 1 - this.dropPulse / 0.55; // 0 -> 1
+      const arc = Math.sin(t * Math.PI);
+      const baseX = this.activeDropReagent === 'chili_p' ? -0.125 : this.activeDropReagent === 'ricin_amon' ? 0.09 : -0.015;
+      this.animatedDropper.visible = true;
+      this.animatedDropper.position.set(baseX + arc * 0.14, 0.24 + arc * 0.14, arc * 0.12);
+      this.animatedDropper.rotation.z = -arc * 0.28;
     } else {
-      this.pipetteGroup.position.y = 1.185;
+      this.animatedDropper.visible = false;
     }
 
     if (this.milkGlowRing.visible) {

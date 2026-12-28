@@ -4,10 +4,6 @@ import {
   mrt,
   output,
   emissive,
-  normalView,
-  metalness,
-  roughness,
-  diffuseColor,
   renderOutput,
   screenUV,
   float,
@@ -21,13 +17,6 @@ import {
 } from 'three/tsl';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { fxaa } from 'three/addons/tsl/display/FXAANode.js';
-import { smaa } from 'three/addons/tsl/display/SMAANode.js';
-import { ao } from 'three/addons/tsl/display/GTAONode.js';
-import { denoise } from 'three/addons/tsl/display/DenoiseNode.js';
-import { ssgi } from 'three/addons/tsl/display/SSGINode.js';
-import { ssr } from 'three/addons/tsl/display/SSRNode.js';
-import { dof } from 'three/addons/tsl/display/DepthOfFieldNode.js';
-import { film } from 'three/addons/tsl/display/FilmNode.js';
 import { GRAPHICS_PRESETS } from './GraphicsConfig';
 import type { GraphicsPreset } from '../types';
 import type { HorizonPalette } from '../scene/WorldComposer';
@@ -40,10 +29,10 @@ interface StageGradeSpec {
 }
 
 const STAGE_COLOR_GRADES: Record<number, StageGradeSpec> = {
-  1: { shadowTint: [0.99, 0.97, 0.95], highlightTint: [1.04, 0.99, 0.93], saturation: 1.05, contrast: 1.03 },
-  2: { shadowTint: [0.97, 0.96, 0.95], highlightTint: [1.05, 0.97, 0.91], saturation: 0.97, contrast: 1.06 },
-  3: { shadowTint: [0.96, 0.94, 1.03], highlightTint: [1.06, 0.97, 0.91], saturation: 1.04, contrast: 1.05 },
-  4: { shadowTint: [0.95, 0.97, 1.03], highlightTint: [0.94, 0.99, 1.06], saturation: 0.98, contrast: 1.07 },
+  1: { shadowTint: [1.0, 0.98, 0.96], highlightTint: [1.04, 1.0, 0.94], saturation: 1.06, contrast: 1.03 },
+  2: { shadowTint: [0.98, 0.97, 0.96], highlightTint: [1.05, 0.98, 0.92], saturation: 0.99, contrast: 1.05 },
+  3: { shadowTint: [0.97, 0.95, 1.03], highlightTint: [1.06, 0.98, 0.92], saturation: 1.05, contrast: 1.05 },
+  4: { shadowTint: [0.96, 0.98, 1.04], highlightTint: [0.95, 1.0, 1.06], saturation: 1.0, contrast: 1.06 },
 };
 
 export interface BrewingBadRendererBundle {
@@ -91,15 +80,6 @@ function inspectWebGL2SoftwareFlag(gl: WebGL2RenderingContext): boolean {
     return isSoftwareRendererString(gpu);
   } catch {
     return false;
-  }
-}
-
-function queryMaxDrawBuffers(gl: WebGL2RenderingContext): number {
-  try {
-    const n = Number(gl.getParameter(gl.MAX_DRAW_BUFFERS));
-    return Number.isFinite(n) && n >= 1 ? n : 4;
-  } catch {
-    return 4;
   }
 }
 
@@ -267,7 +247,6 @@ export async function createBrewingBadRenderer(
   let activeCanvas = initialCanvas;
   let renderer: THREE.WebGPURenderer | null = null;
   let isSoftwareGl = false;
-  let maxDrawBuffers = 8;
 
   const gpuProbe = await probeWebGPUAdapter();
   if (gpuProbe.available) {
@@ -281,7 +260,6 @@ export async function createBrewingBadRenderer(
       await candidate.init();
       renderer = candidate;
       isSoftwareGl = gpuProbe.isFallback;
-      maxDrawBuffers = 8;
     } catch {
       try {
         candidate?.dispose();
@@ -302,7 +280,6 @@ export async function createBrewingBadRenderer(
     }
     activeCanvas = acquired.canvas;
     isSoftwareGl = inspectWebGL2SoftwareFlag(acquired.gl);
-    maxDrawBuffers = queryMaxDrawBuffers(acquired.gl);
 
     const webglRenderer = new THREE.WebGPURenderer({
       canvas: activeCanvas,
@@ -330,7 +307,7 @@ export async function createBrewingBadRenderer(
   const syncToneMapping = (preset: GraphicsPreset) => {
     const useAgx = !isSoftwareGl && (preset === 'HIGH' || preset === 'ULTRA');
     renderer!.toneMapping = useAgx ? THREE.AgXToneMapping : THREE.ACESFilmicToneMapping;
-    renderer!.toneMappingExposure = useAgx ? 1.04 : 1.06;
+    renderer!.toneMappingExposure = useAgx ? 1.06 : 1.05;
   };
 
   syncToneMapping(initialPreset);
@@ -338,30 +315,17 @@ export async function createBrewingBadRenderer(
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   syncPixelRatio();
 
-  // Shared live uniforms surviving RenderPipeline preset rebuilds
+  // Shared live uniforms surviving RenderPipeline preset changes
   const bloomOn = uniform(1.0);
-  const vignetteStrength = uniform(0.24);
-  const aoOn = uniform(1.0);
-  const ssrOn = uniform(1.0);
+  const vignetteStrength = uniform(0.2);
   const colorGradeOn = uniform(1.0);
-  const filmGrainOn = uniform(1.0);
-  const dofOn = uniform(1.0);
-  const dofBlend = uniform(0.0);
-  const dofFocusDist = uniform(3.8);
-  const dofFocalLen = uniform(4.2);
-  const dofBokehScale = uniform(0.0);
 
-  const gradeShadowTint = uniform(new THREE.Vector3(0.99, 0.97, 0.95));
-  const gradeHighlightTint = uniform(new THREE.Vector3(1.04, 0.99, 0.93));
-  const gradeSaturation = uniform(1.05);
+  const gradeShadowTint = uniform(new THREE.Vector3(1.0, 0.98, 0.96));
+  const gradeHighlightTint = uniform(new THREE.Vector3(1.04, 1.0, 0.94));
+  const gradeSaturation = uniform(1.06);
   const gradeContrast = uniform(1.03);
-  const targetShadowTint = new THREE.Vector3(0.99, 0.97, 0.95);
-  const targetHighlightTint = new THREE.Vector3(1.04, 0.99, 0.93);
-  let targetSaturation = 1.05;
-  let targetContrast = 1.03;
 
   let renderPipeline: THREE.RenderPipeline | null = null;
-  let builtPipelineTier: GraphicsPreset | null = null;
   let usePipelineForCurrentPreset = !isSoftwareGl && presetCfg.useRenderPipeline;
   let bloomNodeRef: ReturnType<typeof bloom> | null = null;
 
@@ -376,47 +340,15 @@ export async function createBrewingBadRenderer(
       renderPipeline = null;
     }
     bloomNodeRef = null;
-    builtPipelineTier = null;
-  };
-
-  const buildMediumSimplePipeline = (cfg: (typeof GRAPHICS_PRESETS)['MEDIUM']) => {
-    const rp = new THREE.RenderPipeline(renderer!);
-    const scenePass = pass(scene, camera);
-    scenePass.setMRT(mrt({ output, emissive }));
-
-    const colorTex = scenePass.getTextureNode('output');
-    const emissiveTex = scenePass.getTextureNode('emissive');
-
-    const bloomPass = bloom(emissiveTex);
-    bloomPass.threshold.value = 0.18;
-    bloomPass.strength.value = cfg.bloomStrength;
-    bloomPass.radius.value = cfg.bloomRadius;
-    bloomNodeRef = bloomPass;
-
-    const composed = Fn(() => {
-      const base = colorTex.rgb.add(bloomPass.rgb.mul(bloomOn));
-      const luma = dot(base, vec3(0.2126, 0.7152, 0.0722));
-      const satRgb = mix(vec3(luma), base, gradeSaturation);
-      const tinted = satRgb.mul(mix(gradeShadowTint, gradeHighlightTint, clamp(luma, 0.0, 1.0)));
-      const contrasted = tinted.sub(0.5).mul(gradeContrast).add(0.5).max(0.0);
-      const graded = mix(base, contrasted, colorGradeOn);
-
-      const dist = screenUV.sub(0.5).length();
-      const vig = float(1.0).sub(dist.mul(vignetteStrength).mul(dist.mul(1.65))).clamp(0.68, 1.0);
-      return vec4(graded.mul(vig), colorTex.a);
-    });
-
-    const toned = renderOutput(composed());
-    rp.outputNode = fxaa(toned);
-    return rp;
   };
 
   /**
-   * Dynamically builds the tier-matched single-pass packed-MRT RenderPipeline:
-   * - LOW: Direct render (no pipeline)
-   * - MEDIUM: 2 MRT targets { output, emissive } + Restrained Bloom + Stage Grade + Vignette + FXAA
-   * - HIGH: 4 MRT targets { output, emissive, normal, metalRough } + Half-res GTAO + Denoise + SSR (Metals) + Bloom + Modal DoF + Grade + Grain + Pre-sRGB SMAA -> AgX
-   * - ULTRA: 5 MRT targets (+ diffuseColor, guarded by maxDrawBuffers >= 5) + Half-res SSGI + Full SSR + Bloom + Modal DoF + Grade + Grain + Pre-sRGB SMAA -> AgX
+   * Clean, artifact-free 2-MRT WebGPU RenderPipeline:
+   * - LOW / SoftwareGL: Direct render (zero post overhead)
+   * - MEDIUM / HIGH / ULTRA: Single-pass 2-MRT { output, emissive } + Selective Emissive Bloom
+   *   + NaN-safe Stage Color Grading + Subtle Vignette -> AgX/ACES renderOutput -> Post-Tonemap FXAA.
+   * Deliberately excludes unstable raw-normal MRT raymarchers (GTAO/SSGI/SSR/Denoise) and always-on
+   * DoF so every surface stays crisp, black-spot free, and locked at high frame rates.
    */
   const rebuildPostPipeline = (preset: GraphicsPreset) => {
     const cfg = GRAPHICS_PRESETS[preset] ?? GRAPHICS_PRESETS.HIGH;
@@ -426,155 +358,36 @@ export async function createBrewingBadRenderer(
       disposeCurrentPipeline();
       return;
     }
-    if (builtPipelineTier === preset && renderPipeline) {
-      if (bloomNodeRef) {
-        bloomNodeRef.strength.value = cfg.bloomStrength;
-        bloomNodeRef.radius.value = cfg.bloomRadius;
-      }
+
+    // Reuse existing 2-MRT pipeline when switching between MEDIUM / HIGH / ULTRA (zero shader stall!)
+    if (renderPipeline && bloomNodeRef) {
+      bloomNodeRef.strength.value = cfg.bloomStrength;
+      bloomNodeRef.radius.value = cfg.bloomRadius;
       return;
     }
 
     disposeCurrentPipeline();
 
-    // Hardware cap guard: WebGL2 drivers with < 4 draw buffers fall back cleanly to 2-target MEDIUM pipeline
-    const can4Mrt = maxDrawBuffers >= 4;
-    const can5Mrt = maxDrawBuffers >= 5;
-    const effectiveTier: GraphicsPreset =
-      preset === 'ULTRA' && !can5Mrt
-        ? can4Mrt
-          ? 'HIGH'
-          : 'MEDIUM'
-        : preset === 'HIGH' && !can4Mrt
-          ? 'MEDIUM'
-          : preset;
-
-    if (effectiveTier === 'MEDIUM') {
-      try {
-        renderPipeline = buildMediumSimplePipeline(cfg);
-        builtPipelineTier = preset;
-      } catch {
-        renderPipeline = null;
-      }
-      return;
-    }
-
     try {
       const rp = new THREE.RenderPipeline(renderer!);
       const scenePass = pass(scene, camera);
-
-      if (effectiveTier === 'ULTRA') {
-        scenePass.setMRT(
-          mrt({
-            output,
-            emissive,
-            normal: normalView,
-            metalRough: vec4(metalness, roughness, float(0.0), float(1.0)),
-            diffuseColor,
-          })
-        );
-      } else {
-        scenePass.setMRT(
-          mrt({
-            output,
-            emissive,
-            normal: normalView,
-            metalRough: vec4(metalness, roughness, float(0.0), float(1.0)),
-          })
-        );
-      }
+      scenePass.setMRT(mrt({ output, emissive }));
 
       const colorTex = scenePass.getTextureNode('output');
       const emissiveTex = scenePass.getTextureNode('emissive');
-      const depthTex = scenePass.getTextureNode('depth');
-      const normalTex = scenePass.getTextureNode('normal');
-      const metalRoughTex = scenePass.getTextureNode('metalRough');
 
-      const normalForPass = normalTex as unknown as Parameters<typeof ssr>[2];
-
-      // 1. Ambient Occlusion / Indirect GI (Half-Res GTAO + Denoise on HIGH; Half-Res SSGI on ULTRA)
-      let litWithAoNode;
-      if (effectiveTier === 'ULTRA') {
-        const diffuseTex = scenePass.getTextureNode('diffuseColor');
-        const giPass = ssgi(colorTex, depthTex, normalTex, camera);
-        giPass.resolutionScale = 0.5;
-        giPass.useTemporalFiltering = false;
-        giPass.sliceCount.value = 2;
-        giPass.stepCount.value = 8;
-        giPass.aoIntensity.value = 1.05;
-        giPass.giIntensity.value = 0.85;
-        giPass.radius.value = 2.4;
-
-        const ssgiAoTex = giPass.getAONode();
-        const ssgiGiDenoised = denoise(
-          giPass.getGINode(),
-          depthTex,
-          normalTex,
-          camera
-        ) as unknown as THREE.Node<'vec4'>;
-
-        litWithAoNode = Fn(() => {
-          const aoFactor = mix(float(1.0), clamp(ssgiAoTex.r, 0.42, 1.0), aoOn);
-          const indirectBounce = ssgiGiDenoised.rgb.mul(diffuseTex.rgb).mul(aoOn).mul(0.5);
-          return vec4(colorTex.rgb.mul(aoFactor).add(indirectBounce), colorTex.a);
-        })();
-      } else {
-        const aoPass = ao(depthTex, normalTex, camera);
-        aoPass.resolutionScale = 0.5;
-        aoPass.radius.value = 0.36;
-        aoPass.scale.value = 1.05;
-        const denoisedAo = denoise(
-          aoPass.getTextureNode(),
-          depthTex,
-          normalTex,
-          camera
-        ) as unknown as THREE.Node<'vec4'>;
-
-        litWithAoNode = Fn(() => {
-          const aoFactor = mix(float(1.0), clamp(denoisedAo.r, 0.42, 1.0), aoOn);
-          return vec4(colorTex.rgb.mul(aoFactor), colorTex.a);
-        })();
-      }
-
-      // 2. Screen-Space Reflections (Metals on HIGH, Full Surfaces on ULTRA, PMREM fallback on misses)
-      const ssrPass = ssr(colorTex, depthTex, normalForPass, {
-        metalnessNode: metalRoughTex.r,
-        roughnessNode: metalRoughTex.g,
-        reflectNonMetals: effectiveTier === 'ULTRA',
-        camera,
-      });
-      ssrPass.resolutionScale = effectiveTier === 'ULTRA' ? 0.65 : 0.5;
-      ssrPass.quality.value = effectiveTier === 'ULTRA' ? 0.52 : 0.38;
-      ssrPass.maxDistance.value = 8.5;
-      ssrPass.thickness.value = 0.14;
-      ssrPass.intensity.value = 0.68;
-
-      // 3. Restrained Selective MRT Bloom (30% subtlety rule: raised threshold 0.18)
+      // Selective bloom strictly on emissive channel (Blue Crema glow, Bunsen flame, neon signs)
       const bloomPass = bloom(emissiveTex);
-      bloomPass.threshold.value = 0.18;
+      bloomPass.threshold.value = 0.22;
       bloomPass.strength.value = cfg.bloomStrength;
       bloomPass.radius.value = cfg.bloomRadius;
       bloomNodeRef = bloomPass;
 
-      const preDofNode = Fn(() => {
-        const reflBlend = ssrPass.a.mul(ssrOn).mul(float(0.62));
-        const reflected = mix(litWithAoNode.rgb, ssrPass.rgb, reflBlend);
-        const withBloom = reflected.add(bloomPass.rgb.mul(bloomOn));
-        return vec4(withBloom, colorTex.a);
-      })();
-
-      // 4. Contextual Modal-Only Depth of Field (0.0 blur during active brewing & Cab Peek!)
-      const dofPass = dof(
-        preDofNode,
-        scenePass.getViewZNode(),
-        dofFocusDist,
-        dofFocalLen,
-        dofBokehScale
-      ) as unknown as THREE.Node<'vec4'>;
-
-      // 5. Per-Stage Filmic Color Grading + Restrained Vignette (0.24) + Subtle Film Grain (2.4%)
-      const gradedNode = Fn(() => {
-        const dofFactor = dofBlend.mul(dofOn);
-        const base = mix(preDofNode.rgb, dofPass.rgb, dofFactor);
+      const composed = Fn(() => {
+        // Clamp HDR inputs safely to eliminate any negative/NaN pixels
+        const safeColor = colorTex.rgb.max(0.0);
+        const safeBloom = bloomPass.rgb.max(0.0).mul(bloomOn);
+        const base = safeColor.add(safeBloom);
 
         const luma = dot(base, vec3(0.2126, 0.7152, 0.0722));
         const satRgb = mix(vec3(luma), base, gradeSaturation);
@@ -583,26 +396,17 @@ export async function createBrewingBadRenderer(
         const graded = mix(base, contrasted, colorGradeOn);
 
         const dist = screenUV.sub(0.5).length();
-        const vig = float(1.0).sub(dist.mul(vignetteStrength).mul(dist.mul(1.65))).clamp(0.68, 1.0);
-        return vec4(graded.mul(vig), colorTex.a);
-      })();
+        const vig = float(1.0).sub(dist.mul(vignetteStrength).mul(dist.mul(1.55))).clamp(0.74, 1.0);
+        return vec4(graded.mul(vig), float(1.0));
+      });
 
-      const withGrain = film(gradedNode, filmGrainOn.mul(float(0.024)));
-
-      // 6. Pre-sRGB SMAA -> AgX Filmic Tone Mapping + sRGB Output
-      const smaaNode = smaa(withGrain);
-      rp.outputNode = renderOutput(smaaNode);
-
+      // Tone-map into sRGB first via renderOutput, then apply crisp post-tonemap FXAA
+      const toned = renderOutput(composed());
+      rp.outputNode = fxaa(toned);
       renderPipeline = rp;
-      builtPipelineTier = preset;
     } catch {
-      // Graceful fallback to lightweight 2-target Bloom + Grade + FXAA pipeline if advanced nodes fail
-      try {
-        renderPipeline = buildMediumSimplePipeline(cfg);
-        builtPipelineTier = preset;
-      } catch {
-        renderPipeline = null;
-      }
+      renderPipeline = null;
+      bloomNodeRef = null;
     }
   };
 
@@ -617,7 +421,9 @@ export async function createBrewingBadRenderer(
       m.geometry?.dispose();
       if (m.material && !Array.isArray(m.material)) {
         const matWithMap = m.material as THREE.MeshBasicMaterial;
-        matWithMap.map?.dispose();
+        if (matWithMap.map && matWithMap.map.isTexture && typeof matWithMap.map.dispose === 'function') {
+          matWithMap.map.dispose();
+        }
         m.material.dispose();
       }
     });
@@ -640,7 +446,7 @@ export async function createBrewingBadRenderer(
       envTexture = rt.texture;
       targetScene.environment = envTexture;
       targetScene.environmentIntensity =
-        stageId === 1 ? 1.05 : stageId === 2 ? 0.95 : stageId === 3 ? 0.78 : 0.58;
+        stageId === 1 ? 1.12 : stageId === 2 ? 1.0 : stageId === 3 ? 0.84 : 0.65;
       disposeEnvScene(envScene);
       pmrem.dispose();
       return envTexture;
@@ -676,20 +482,22 @@ export async function createBrewingBadRenderer(
   };
 
   /**
-   * Prunes shadow casting on small/distant meshes on MEDIUM, disables shadows on LOW,
-   * toggles `lodTier` props, and shows bench contact shadow discs when GTAO/SSGI is off.
+   * Prunes shadow casting on tiny/distant meshes to keep shadow-map passes fast on all presets,
+   * toggles `lodTier` detail meshes, and keeps subtle contact grounding discs active across tiers.
    */
   const pruneShadowCasters = (root: THREE.Object3D, preset: GraphicsPreset) => {
     const cfg = GRAPHICS_PRESETS[preset] ?? GRAPHICS_PRESETS.HIGH;
     const tmpBox = new THREE.Box3();
     const tmpSize = new THREE.Vector3();
     const tmpWorldPos = new THREE.Vector3();
-    const showFallbackContactDiscs = preset === 'LOW' || preset === 'MEDIUM' || isSoftwareGl;
+    const maxShadowDistSq = preset === 'ULTRA' ? 54 * 54 : preset === 'HIGH' ? 42 * 42 : 30 * 30;
+    const minShadowDim = preset === 'ULTRA' ? 0.14 : preset === 'HIGH' ? 0.2 : 0.28;
     root.updateWorldMatrix(true, true);
 
     root.traverse((obj) => {
       if (obj.userData?.lowMediumContactShadow) {
-        obj.visible = showFallbackContactDiscs;
+        // Keep clean radial grounding discs visible across all presets for tactile bench contact
+        obj.visible = true;
         return;
       }
 
@@ -713,28 +521,30 @@ export async function createBrewingBadRenderer(
         return;
       }
 
-      mesh.receiveShadow = true;
-      if (!mesh.userData.origCastShadow) {
+      // Transparent overlays and decals must never receive harsh shadow-acne patches
+      const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+      const isTransparentOverlay = Boolean(mat && mat.transparent);
+      mesh.receiveShadow = !isTransparentOverlay;
+
+      if (!mesh.userData.origCastShadow || isTransparentOverlay) {
         mesh.castShadow = false;
         return;
       }
 
-      // Cull distant (>38m) shadow casters on MEDIUM so shadow pass stays fast
-      if (preset === 'MEDIUM') {
-        mesh.getWorldPosition(tmpWorldPos);
-        if (tmpWorldPos.x * tmpWorldPos.x + tmpWorldPos.z * tmpWorldPos.z > 38 * 38) {
-          mesh.castShadow = false;
+      mesh.getWorldPosition(tmpWorldPos);
+      if (tmpWorldPos.x * tmpWorldPos.x + tmpWorldPos.z * tmpWorldPos.z > maxShadowDistSq) {
+        mesh.castShadow = false;
+        return;
+      }
+
+      if (mesh.geometry) {
+        if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+        if (mesh.geometry.boundingBox) {
+          tmpBox.copy(mesh.geometry.boundingBox);
+          tmpBox.getSize(tmpSize);
+          const maxDim = Math.max(tmpSize.x, tmpSize.y, tmpSize.z);
+          mesh.castShadow = maxDim >= minShadowDim;
           return;
-        }
-        if (mesh.geometry) {
-          if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
-          if (mesh.geometry.boundingBox) {
-            tmpBox.copy(mesh.geometry.boundingBox);
-            tmpBox.getSize(tmpSize);
-            const maxDim = Math.max(tmpSize.x, tmpSize.y, tmpSize.z);
-            mesh.castShadow = maxDim >= 0.28;
-            return;
-          }
         }
       }
       mesh.castShadow = true;
@@ -746,55 +556,34 @@ export async function createBrewingBadRenderer(
   };
 
   const setVignetteEnabled = (enabled: boolean) => {
-    vignetteStrength.value = enabled ? 0.24 : 0.0;
+    vignetteStrength.value = enabled ? 0.2 : 0.0;
   };
 
-  const setAoEnabled = (enabled: boolean) => {
-    aoOn.value = enabled ? 1.0 : 0.0;
-  };
-
-  const setSsrEnabled = (enabled: boolean) => {
-    ssrOn.value = enabled ? 1.0 : 0.0;
-  };
+  // Kept for settings API compatibility (screen-space GTAO/SSR/Grain/DoF removed for zero black spots & 60 FPS)
+  const setAoEnabled = (_enabled: boolean) => {};
+  const setSsrEnabled = (_enabled: boolean) => {};
+  const setFilmGrainEnabled = (_enabled: boolean) => {};
+  const setDofEnabled = (_enabled: boolean) => {};
+  const setModalDofActive = (_active: boolean, _dt: number) => {};
 
   const setColorGradingEnabled = (enabled: boolean) => {
     colorGradeOn.value = enabled ? 1.0 : 0.0;
   };
 
-  const setFilmGrainEnabled = (enabled: boolean) => {
-    filmGrainOn.value = enabled ? 1.0 : 0.0;
-  };
-
-  const setDofEnabled = (enabled: boolean) => {
-    dofOn.value = enabled ? 1.0 : 0.0;
-    if (!enabled) {
-      dofBlend.value = 0.0;
-      dofBokehScale.value = 0.0;
-    }
-  };
-
   const setStageColorGrade = (stageId: number) => {
     const spec = STAGE_COLOR_GRADES[stageId] ?? STAGE_COLOR_GRADES[1];
-    targetShadowTint.set(spec.shadowTint[0], spec.shadowTint[1], spec.shadowTint[2]);
-    targetHighlightTint.set(spec.highlightTint[0], spec.highlightTint[1], spec.highlightTint[2]);
-    targetSaturation = spec.saturation;
-    targetContrast = spec.contrast;
-    (gradeShadowTint.value as THREE.Vector3).copy(targetShadowTint);
-    (gradeHighlightTint.value as THREE.Vector3).copy(targetHighlightTint);
-    gradeSaturation.value = targetSaturation;
-    gradeContrast.value = targetContrast;
-  };
-
-  const setModalDofActive = (active: boolean, dt: number) => {
-    const target = active && dofOn.value > 0.5 ? 1.0 : 0.0;
-    const k = 1 - Math.exp(-7.5 * dt);
-    const next = (dofBlend.value as number) + (target - (dofBlend.value as number)) * k;
-    dofBlend.value = next < 0.005 ? 0.0 : next;
-    dofBokehScale.value = (dofBlend.value as number) * 2.1;
+    (gradeShadowTint.value as THREE.Vector3).set(spec.shadowTint[0], spec.shadowTint[1], spec.shadowTint[2]);
+    (gradeHighlightTint.value as THREE.Vector3).set(
+      spec.highlightTint[0],
+      spec.highlightTint[1],
+      spec.highlightTint[2]
+    );
+    gradeSaturation.value = spec.saturation;
+    gradeContrast.value = spec.contrast;
   };
 
   const setResolutionScale = (scale: number) => {
-    const clamped = Math.max(0.72, Math.min(1.0, Math.round(scale * 20) / 20));
+    const clamped = Math.max(0.7, Math.min(1.0, Math.round(scale * 20) / 20));
     if (Math.abs(clamped - resolutionScale) >= 0.01) {
       resolutionScale = clamped;
       syncPixelRatio();

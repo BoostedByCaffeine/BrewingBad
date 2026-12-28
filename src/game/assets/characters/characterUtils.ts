@@ -21,6 +21,8 @@ export interface FaceTextureOptions {
   cheekLines?: boolean;
 }
 
+export type FacialExpression = 'neutral' | 'eager' | 'impatient' | 'delighted' | 'disgusted';
+
 /**
  * Averages vertex normals across seam edges on lathe/tube meshes for smooth silhouette shading.
  */
@@ -334,8 +336,24 @@ export interface SculptedHeadResult {
  */
 export function createSculptedHead(
   faceTex: THREE.CanvasTexture,
-  skinColor: number
-): THREE.Group & { userData: { eyelidL?: THREE.Mesh; eyelidR?: THREE.Mesh } } {
+  skinColor: number,
+  browHex = '#201610'
+): THREE.Group & {
+  userData: {
+    eyelidL?: THREE.Mesh;
+    eyelidR?: THREE.Mesh;
+    browL?: THREE.Mesh;
+    browR?: THREE.Mesh;
+    mouthSmile?: THREE.Mesh;
+    mouthFrown?: THREE.Mesh;
+    exprState?: {
+      browY: number;
+      browRot: number;
+      smileScale: number;
+      frownScale: number;
+    };
+  };
+} {
   const budget = getProceduralDetailBudget();
   const headGroup = new THREE.Group();
 
@@ -451,9 +469,46 @@ export function createSculptedHead(
   eyelidR.position.x = 0.032;
   eyelidR.visible = false;
 
-  headGroup.add(cranium, eyelidL, eyelidR);
+  // Sculpted 3D expressive eyebrows seated flush on the brow ridge for live emotion animation
+  const browMat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(browHex),
+    roughness: 0.85,
+  });
+  const browGeo = new THREE.CapsuleGeometry(0.0044, 0.028, 4, 8);
+  browGeo.rotateZ(Math.PI / 2);
+  const browL = new THREE.Mesh(browGeo, browMat);
+  browL.position.set(-0.034, 0.036, 0.104);
+  browL.rotation.y = -0.22;
+
+  const browR = new THREE.Mesh(browGeo, browMat);
+  browR.position.set(0.034, 0.036, 0.104);
+  browR.rotation.y = 0.22;
+
+  // Expressive 3D mouth accents (subtle bright smile arc / dark grimace arc scaled smoothly by expression)
+  const smileGeo = new THREE.TorusGeometry(0.018, 0.0032, 6, 12, Math.PI * 0.78);
+  const smileMat = new THREE.MeshStandardMaterial({ color: 0xf4eee8, roughness: 0.35 });
+  const mouthSmile = new THREE.Mesh(smileGeo, smileMat);
+  mouthSmile.position.set(0, -0.042, 0.104);
+  mouthSmile.rotation.z = Math.PI * 1.11;
+  mouthSmile.scale.set(0.001, 0.001, 0.001);
+  mouthSmile.visible = false;
+
+  const frownGeo = new THREE.TorusGeometry(0.017, 0.003, 6, 12, Math.PI * 0.72);
+  const frownMat = new THREE.MeshStandardMaterial({ color: 0x3b1a16, roughness: 0.72 });
+  const mouthFrown = new THREE.Mesh(frownGeo, frownMat);
+  mouthFrown.position.set(0, -0.058, 0.103);
+  mouthFrown.rotation.z = Math.PI * 0.14;
+  mouthFrown.scale.set(0.001, 0.001, 0.001);
+  mouthFrown.visible = false;
+
+  headGroup.add(cranium, eyelidL, eyelidR, browL, browR, mouthSmile, mouthFrown);
   headGroup.userData.eyelidL = eyelidL;
   headGroup.userData.eyelidR = eyelidR;
+  headGroup.userData.browL = browL;
+  headGroup.userData.browR = browR;
+  headGroup.userData.mouthSmile = mouthSmile;
+  headGroup.userData.mouthFrown = mouthFrown;
+  headGroup.userData.exprState = { browY: 0.036, browRot: 0, smileScale: 0, frownScale: 0 };
   return headGroup;
 }
 
@@ -520,24 +575,37 @@ export function createDetailedFootwear(opts: {
  */
 export function createDetailedHand(skinMat: THREE.Material, side: -1 | 1): THREE.Group {
   const hand = new THREE.Group();
-  const palm = new THREE.Mesh(new THREE.BoxGeometry(0.058, 0.072, 0.028), skinMat);
+  // Tapered wrist bridge + rounded palm block (eliminates sharp box edges)
+  const wrist = new THREE.Mesh(new THREE.SphereGeometry(0.027, 10, 8), skinMat);
+  wrist.scale.set(1.05, 0.72, 0.78);
+  wrist.position.set(0, -0.006, 0);
+
+  const palm = new THREE.Mesh(new THREE.CapsuleGeometry(0.025, 0.032, 6, 10), skinMat);
+  palm.scale.set(1.12, 1.0, 0.56);
   palm.position.set(0, -0.036, 0);
   palm.castShadow = true;
-  hand.add(palm);
 
-  // Thumb
-  const thumb = new THREE.Mesh(new THREE.CapsuleGeometry(0.0095, 0.03, 4, 8), skinMat);
-  thumb.position.set(-side * 0.034, -0.038, 0.012);
-  thumb.rotation.z = side * 0.55;
-  thumb.rotation.x = 0.25;
+  // Subtle sculpted knuckle bar
+  const knuckles = new THREE.Mesh(new THREE.CapsuleGeometry(0.011, 0.044, 5, 8), skinMat);
+  knuckles.rotation.z = Math.PI / 2;
+  knuckles.position.set(0, -0.068, 0.004);
+  hand.add(wrist, palm, knuckles);
+
+  // Articulated thumb (base + tip)
+  const thumb = new THREE.Mesh(new THREE.CapsuleGeometry(0.009, 0.031, 4, 8), skinMat);
+  thumb.position.set(-side * 0.033, -0.038, 0.013);
+  thumb.rotation.z = side * 0.52;
+  thumb.rotation.x = 0.28;
   hand.add(thumb);
 
-  // 4 gently curled fingers
-  const fingerLens = [0.032, 0.038, 0.035, 0.026];
+  // 4 gently curved tapered fingers with natural arc
+  const fingerLens = [0.031, 0.037, 0.034, 0.025];
+  const fingerAngles = [-0.06, -0.01, 0.03, 0.08];
   for (let f = 0; f < 4; f++) {
-    const finger = new THREE.Mesh(new THREE.CapsuleGeometry(0.0072, fingerLens[f], 4, 8), skinMat);
-    finger.position.set(-0.021 + f * 0.014, -0.086 - (f === 1 ? 0.004 : 0), 0.008);
-    finger.rotation.x = 0.22;
+    const finger = new THREE.Mesh(new THREE.CapsuleGeometry(0.0068, fingerLens[f], 4, 8), skinMat);
+    finger.position.set(-0.021 + f * 0.014, -0.085 - (f === 1 ? 0.004 : 0), 0.009);
+    finger.rotation.x = 0.24;
+    finger.rotation.z = fingerAngles[f];
     hand.add(finger);
   }
   return hand;
@@ -830,7 +898,7 @@ export function createBaseHumanoidRig(opts: {
     tiredEyes: opts.tiredEyes,
     cheekLines: opts.cheekLines,
   });
-  const head = createSculptedHead(faceTex, opts.skinColor);
+  const head = createSculptedHead(faceTex, opts.skinColor, opts.browHex ?? '#201610');
   head.position.set(0, 0.675 * s, 0.012);
   torso.add(head);
 
@@ -881,6 +949,73 @@ export function updateRigBlinkingAndBreath(parts: HumanoidRigParts, dt: number, 
   }
   const breath = 1 + Math.sin(elapsed * 2.2) * 0.012;
   parts.torso.scale.set(breath, 1, breath);
+}
+
+/**
+ * Smoothly interpolates sculpted 3D brow ridges and mouth expression meshes on any humanoid rig.
+ */
+export function applyFacialExpression(
+  parts: HumanoidRigParts,
+  expression: FacialExpression,
+  dt: number
+): void {
+  const ud = parts.head.userData as {
+    browL?: THREE.Mesh;
+    browR?: THREE.Mesh;
+    mouthSmile?: THREE.Mesh;
+    mouthFrown?: THREE.Mesh;
+    exprState?: { browY: number; browRot: number; smileScale: number; frownScale: number };
+  };
+  if (!ud.browL || !ud.browR || !ud.exprState) return;
+
+  let targetBrowY = 0.036;
+  let targetBrowRot = 0.0;
+  let targetSmile = 0.0;
+  let targetFrown = 0.0;
+
+  if (expression === 'eager') {
+    targetBrowY = 0.043;
+    targetBrowRot = -0.14;
+    targetSmile = 0.45;
+  } else if (expression === 'delighted') {
+    targetBrowY = 0.045;
+    targetBrowRot = -0.18;
+    targetSmile = 1.0;
+  } else if (expression === 'impatient') {
+    targetBrowY = 0.030;
+    targetBrowRot = 0.24;
+    targetFrown = 0.55;
+  } else if (expression === 'disgusted') {
+    targetBrowY = 0.027;
+    targetBrowRot = 0.36;
+    targetFrown = 1.0;
+  }
+
+  const k = 1 - Math.exp(-9.5 * dt);
+  ud.exprState.browY += (targetBrowY - ud.exprState.browY) * k;
+  ud.exprState.browRot += (targetBrowRot - ud.exprState.browRot) * k;
+  ud.exprState.smileScale += (targetSmile - ud.exprState.smileScale) * k;
+  ud.exprState.frownScale += (targetFrown - ud.exprState.frownScale) * k;
+
+  ud.browL.position.y = ud.exprState.browY;
+  ud.browR.position.y = ud.exprState.browY;
+  ud.browL.rotation.z = -ud.exprState.browRot;
+  ud.browR.rotation.z = ud.exprState.browRot;
+
+  if (ud.mouthSmile) {
+    const s = ud.exprState.smileScale;
+    ud.mouthSmile.visible = s > 0.06;
+    if (ud.mouthSmile.visible) {
+      ud.mouthSmile.scale.set(0.65 + s * 0.45, 0.55 + s * 0.55, 1.0);
+    }
+  }
+  if (ud.mouthFrown) {
+    const f = ud.exprState.frownScale;
+    ud.mouthFrown.visible = f > 0.06;
+    if (ud.mouthFrown.visible) {
+      ud.mouthFrown.scale.set(0.65 + f * 0.4, 0.55 + f * 0.55, 1.0);
+    }
+  }
 }
 
 // Reusable scratch objects for zero-GC world-space head look-at solver

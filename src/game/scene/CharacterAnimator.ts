@@ -2,9 +2,11 @@ import * as THREE from 'three/webgpu';
 import { disposeObject3D } from '../core/disposeUtils';
 import { createFabricPBRMaterial } from '../core/ProceduralPBRFactory';
 import {
+  applyFacialExpression,
   createBaseHumanoidRig,
   updateHeadLookAt,
   updateRigBlinkingAndBreath,
+  type FacialExpression,
   type HumanoidRigParts,
 } from '../assets/characters/characterUtils';
 import type { WardrobePalette } from '../data/NPCWardrobeConfig';
@@ -15,6 +17,7 @@ export interface AnimatedGenericCustomer {
   setWithdrawalJitter: (intensity: number) => void;
   setLookTarget?: (worldPos: THREE.Vector3 | null) => void;
   setCarryingCup?: (carrying: boolean) => void;
+  setExpression?: (expression: FacialExpression) => void;
   triggerAngryRecoil?: () => void;
   update: (dt: number, elapsed: number) => void;
   dispose: () => void;
@@ -170,9 +173,13 @@ function addLayeredOutfit(parts: HumanoidRigParts, palette: WardrobePalette): vo
 }
 
 function addHeadwearAndEyewear(parts: HumanoidRigParts, palette: WardrobePalette): void {
-  const hairMat = new THREE.MeshStandardMaterial({ color: palette.hair, roughness: 0.88 });
+  const hairMat = new THREE.MeshStandardMaterial({ color: palette.hair, roughness: 0.84 });
+  const hairHighlightMat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(palette.hair).lerp(new THREE.Color(0xffffff), 0.12),
+    roughness: 0.78,
+  });
 
-  // Always add realistic base hair volume around temples & nape so hats never sit on a bald orb
+  // Realistic base hair cap + sculpted temple sideburns so hats never sit on a bald orb
   const napeHair = new THREE.Mesh(
     new THREE.SphereGeometry(0.118, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.56),
     hairMat
@@ -180,6 +187,14 @@ function addHeadwearAndEyewear(parts: HumanoidRigParts, palette: WardrobePalette
   napeHair.scale.set(0.98, 1.06, 1.02);
   napeHair.position.set(0, 0.032, -0.012);
   parts.head.add(napeHair);
+
+  for (const side of [-1, 1]) {
+    const templeLock = new THREE.Mesh(new THREE.CapsuleGeometry(0.016, 0.042, 4, 8), hairMat);
+    templeLock.position.set(side * 0.095, 0.025, 0.016);
+    templeLock.rotation.z = side * 0.16;
+    templeLock.rotation.x = 0.14;
+    parts.head.add(templeLock);
+  }
 
   if (palette.headwear === 'desert_hat') {
     const feltMat = createFabricPBRMaterial({
@@ -241,18 +256,42 @@ function addHeadwearAndEyewear(parts: HumanoidRigParts, palette: WardrobePalette
     parts.head.add(wrap, knot, tail);
   } else if (palette.headwear === 'hair_ponytail') {
     const swoop = new THREE.Mesh(new THREE.SphereGeometry(0.124, 16, 12), hairMat);
-    swoop.scale.set(1.02, 0.92, 1.08);
-    swoop.position.set(0, 0.042, -0.018);
-    const tail = new THREE.Mesh(new THREE.CapsuleGeometry(0.036, 0.14, 6, 10), hairMat);
-    tail.position.set(0, -0.03, -0.145);
-    tail.rotation.x = 0.25;
-    parts.head.add(swoop, tail);
+    swoop.scale.set(1.03, 0.94, 1.08);
+    swoop.position.set(0, 0.042, -0.016);
+    // Framing front side-bangs + elastic hair band + tiered cascading ponytail
+    for (const side of [-1, 1]) {
+      const bang = new THREE.Mesh(new THREE.CapsuleGeometry(0.02, 0.068, 5, 8), hairHighlightMat);
+      bang.position.set(side * 0.078, 0.038, 0.056);
+      bang.rotation.set(0.24, side * 0.25, side * -0.22);
+      parts.head.add(bang);
+    }
+    const hairTie = new THREE.Mesh(
+      new THREE.TorusGeometry(0.034, 0.008, 6, 12),
+      new THREE.MeshStandardMaterial({ color: palette.shirt, roughness: 0.65 })
+    );
+    hairTie.position.set(0, 0.02, -0.125);
+    const tailTop = new THREE.Mesh(new THREE.CapsuleGeometry(0.038, 0.095, 6, 10), hairMat);
+    tailTop.position.set(0, -0.025, -0.145);
+    tailTop.rotation.x = 0.34;
+    const tailTip = new THREE.Mesh(new THREE.ConeGeometry(0.034, 0.09, 10), hairHighlightMat);
+    tailTip.rotation.x = Math.PI + 0.16;
+    tailTip.position.set(0, -0.105, -0.162);
+    parts.head.add(swoop, hairTie, tailTop, tailTip);
   } else {
-    // Layered swept-back haircut with front quiff
-    const quiff = new THREE.Mesh(new THREE.SphereGeometry(0.075, 14, 10), hairMat);
-    quiff.scale.set(1.35, 0.58, 1.12);
-    quiff.position.set(0.01, 0.105, 0.036);
-    parts.head.add(quiff);
+    // Sculpted multi-tuft side-parted haircut with textured front wave & crown volume
+    const crownWave = new THREE.Mesh(new THREE.CapsuleGeometry(0.052, 0.085, 6, 10), hairMat);
+    crownWave.rotation.z = Math.PI / 2 - 0.18;
+    crownWave.position.set(-0.01, 0.106, 0.015);
+    const quiff = new THREE.Mesh(new THREE.SphereGeometry(0.064, 14, 10), hairHighlightMat);
+    quiff.scale.set(1.28, 0.56, 1.12);
+    quiff.position.set(0.018, 0.108, 0.044);
+    const sideSweep = new THREE.Mesh(new THREE.CapsuleGeometry(0.028, 0.065, 5, 8), hairMat);
+    sideSweep.position.set(-0.068, 0.084, 0.032);
+    sideSweep.rotation.set(0.2, 0.2, 0.55);
+    const napeTaper = new THREE.Mesh(new THREE.SphereGeometry(0.098, 12, 10), hairMat);
+    napeTaper.scale.set(0.95, 0.72, 0.75);
+    napeTaper.position.set(0, -0.01, -0.062);
+    parts.head.add(crownWave, quiff, sideSweep, napeTaper);
   }
 
   // Eyewear (Aviator shades or eyeglasses)
@@ -324,7 +363,9 @@ export function createGenericCustomerRig(palette: WardrobePalette): AnimatedGene
   let walking = false;
   let jitter = 0;
   let carryingCup = false;
+  let expression: FacialExpression = 'neutral';
   let angryRecoilTimer = 0;
+  let delightNodTimer = 0;
   const lookTargetPos = new THREE.Vector3();
   let hasLookTarget = false;
 
@@ -347,15 +388,27 @@ export function createGenericCustomerRig(palette: WardrobePalette): AnimatedGene
     setCarryingCup(carrying) {
       carryingCup = carrying;
       takeawayCup.visible = carrying;
+      if (carrying) {
+        expression = 'delighted';
+        delightNodTimer = 0.72;
+      }
+    },
+    setExpression(next) {
+      expression = next;
     },
     triggerAngryRecoil() {
       angryRecoilTimer = 0.65;
+      expression = 'disgusted';
     },
     update(dt, elapsed) {
       updateRigBlinkingAndBreath(parts, dt, elapsed);
+      applyFacialExpression(parts, expression, dt);
 
       if (angryRecoilTimer > 0) {
         angryRecoilTimer = Math.max(0, angryRecoilTimer - dt);
+      }
+      if (delightNodTimer > 0) {
+        delightNodTimer = Math.max(0, delightNodTimer - dt);
       }
 
       if (walking) {
@@ -398,6 +451,8 @@ export function createGenericCustomerRig(palette: WardrobePalette): AnimatedGene
         parts.head.rotation.z = -tremor * 1.25;
         if (angryRecoilTimer > 0) {
           parts.head.rotation.y = Math.sin(angryRecoilTimer * 28) * 0.38;
+        } else if (delightNodTimer > 0) {
+          parts.head.rotation.x = Math.sin(delightNodTimer * 18) * 0.16;
         } else if (hasLookTarget) {
           updateHeadLookAt(parts, lookTargetPos, dt, 0.62, 0.3);
         } else {
@@ -492,6 +547,7 @@ export function createJolzAndDuminikiRig(): AnimatedGenericCustomer {
 
   let walking = false;
   let carryingCup = false;
+  let expression: FacialExpression = 'neutral';
   const lookTargetPos = new THREE.Vector3();
   let hasLookTarget = false;
 
@@ -515,10 +571,16 @@ export function createJolzAndDuminikiRig(): AnimatedGenericCustomer {
       carryingCup = carrying;
       cupJ.visible = carrying;
       cupD.visible = carrying;
+      if (carrying) expression = 'delighted';
+    },
+    setExpression(next) {
+      expression = next;
     },
     update(dt, elapsed) {
       updateRigBlinkingAndBreath(jolz, dt, elapsed);
       updateRigBlinkingAndBreath(duminiki, dt, elapsed);
+      applyFacialExpression(jolz, expression, dt);
+      applyFacialExpression(duminiki, expression, dt);
 
       if (walking) {
         const s = Math.sin(elapsed * 7.5);

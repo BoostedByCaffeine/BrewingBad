@@ -9,7 +9,8 @@ interface WorldToScreenOverlayProps {
 
 /**
  * Native-DPI DOM projection layer positioned strictly via transform: translate3d(x, y, 0).
- * Never mutates CSS top/left and stays pointer-events-none so 3D station raycasting works seamlessly.
+ * Styled as crisp Industrial Thermal Lab Order Tickets so world projections feel cohesive
+ * with the RV chemistry bench while staying strictly pointer-events-none.
  */
 export function WorldToScreenOverlay({ bubbles, floatingTags }: WorldToScreenOverlayProps) {
   return (
@@ -17,7 +18,7 @@ export function WorldToScreenOverlay({ bubbles, floatingTags }: WorldToScreenOve
       {bubbles.map((b) => {
         if (!b.visible) return null;
 
-        // Salamancafe Twins: silent monochrome silver-bordered icon-only bubble
+        // Salamancafe Twins: silent monochrome silver-bordered icon-only dual-sync ticket
         if (b.iconOnly && b.monochrome) {
           const syncPct = typeof b.syncTimer === 'number' ? Math.max(0.02, Math.min(1, b.syncTimer / 5)) : null;
           return (
@@ -29,14 +30,14 @@ export function WorldToScreenOverlay({ bubbles, floatingTags }: WorldToScreenOve
               }}
               data-testid={`bubble-${b.id}`}
             >
-              <div className="hud-surface rounded-lg px-2.5 py-2 min-w-[132px] max-w-[176px] border-[#D1D5DB]/85 bg-[#0C0E10]/92">
+              <div className="lab-ticket rounded-sm px-2.5 py-2 min-w-[132px] max-w-[178px] border-l-[3px] border-l-[#E2E8F0]">
                 <div className="flex items-center justify-center gap-2">
                   {(b.icons ?? []).map((ico, idx) => (
                     <SvgIcon key={`${b.id}-${idx}`} id={ico} className="w-4 h-4 text-[#E5E7EB]" />
                   ))}
                 </div>
                 {syncPct !== null && (
-                  <div className="mt-1.5 h-1.5 rounded-full bg-white/15 overflow-hidden">
+                  <div className="mt-1.5 h-1.5 bg-white/15 overflow-hidden">
                     <div
                       className="h-full origin-left bg-[#E5E7EB]"
                       style={{ transform: `scaleX(${syncPct})` }}
@@ -44,7 +45,7 @@ export function WorldToScreenOverlay({ bubbles, floatingTags }: WorldToScreenOve
                   </div>
                 )}
                 {typeof b.patience === 'number' && syncPct === null && (
-                  <div className="mt-1.5 h-1 rounded-full bg-white/12 overflow-hidden">
+                  <div className="mt-1.5 h-1 bg-white/12 overflow-hidden">
                     <div
                       className="h-full origin-left bg-[#CBD5E1]"
                       style={{ transform: `scaleX(${Math.max(0.02, b.patience / 100)})` }}
@@ -56,7 +57,7 @@ export function WorldToScreenOverlay({ bubbles, floatingTags }: WorldToScreenOve
           );
         }
 
-        // Compact icon-first world badges
+        const accent = b.accent ?? '#D9A04A';
         return (
           <div
             key={b.id}
@@ -67,15 +68,17 @@ export function WorldToScreenOverlay({ bubbles, floatingTags }: WorldToScreenOve
             data-testid={`bubble-${b.id}`}
           >
             <div
-              className="hud-surface rounded-lg px-2.5 py-1.5 min-w-[144px] max-w-[198px]"
-              style={{ borderColor: `${b.accent ?? '#F59E0B'}80` }}
+              className="lab-ticket rounded-sm px-2.5 py-1.5 min-w-[152px] max-w-[218px]"
+              style={{ borderLeft: `3px solid ${accent}` }}
             >
-              <div className="flex items-center justify-between gap-1.5">
-                <span className="text-[11px] font-display font-bold text-white truncate">{b.title}</span>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-display font-bold text-white truncate tracking-tight">
+                  {b.title}
+                </span>
                 {b.badge && (
                   <span
-                    className="text-[9px] font-display font-extrabold uppercase tracking-wide whitespace-nowrap"
-                    style={{ color: b.accent ?? '#EF4444' }}
+                    className="font-mono-tech text-[9px] font-extrabold uppercase tracking-wider whitespace-nowrap"
+                    style={{ color: accent }}
                   >
                     {b.badge}
                   </span>
@@ -83,20 +86,26 @@ export function WorldToScreenOverlay({ bubbles, floatingTags }: WorldToScreenOve
               </div>
 
               {b.icons && b.icons.length > 0 ? (
-                <div className="flex items-center gap-1.5 mt-1">
+                <div className="flex items-center gap-1.5 mt-1 pt-1 border-t border-white/10">
                   {b.icons.map((ico, idx) => (
-                    <SvgIcon key={`${b.id}-${idx}`} id={ico} className="w-3.5 h-3.5 text-[#00E5FF]" />
+                    <SvgIcon key={`${b.id}-${idx}`} id={ico} className="w-3.5 h-3.5 text-[#00E5FF] shrink-0" />
                   ))}
                   {b.subtitle && (
-                    <span className="text-[10px] text-[#9CA3AF] truncate ml-0.5">{b.subtitle}</span>
+                    <span className="font-mono-tech text-[9px] text-[#D1D5DB] truncate ml-0.5 uppercase">
+                      {b.subtitle}
+                    </span>
                   )}
                 </div>
               ) : (
-                b.subtitle && <div className="text-[10px] text-[#D1D5DB] mt-0.5 truncate">{b.subtitle}</div>
+                b.subtitle && (
+                  <div className="font-mono-tech text-[9px] text-[#D1D5DB] mt-1 pt-1 border-t border-white/10 truncate uppercase">
+                    {b.subtitle}
+                  </div>
+                )
               )}
 
               {typeof b.patience === 'number' && (
-                <div className="mt-1.5 h-1 rounded-full bg-white/12 overflow-hidden">
+                <div className="mt-1.5 h-[4px] bg-white/12 overflow-hidden">
                   <div
                     className="h-full origin-left"
                     style={{
@@ -122,13 +131,13 @@ export function WorldToScreenOverlay({ bubbles, floatingTags }: WorldToScreenOve
         >
           <div className="animate-float-tag text-center">
             <div
-              className="font-display font-black text-2xl tabular-nums text-stroke-dark"
+              className="font-mono-tech font-extrabold text-2xl text-stroke-dark"
               style={{ color: tag.color }}
             >
               {tag.text}
             </div>
             {tag.subtext && (
-              <div className="font-display font-bold text-[11px] uppercase tracking-wider text-white text-stroke-dark">
+              <div className="font-display font-bold text-[10px] uppercase tracking-widest text-white text-stroke-dark">
                 {tag.subtext}
               </div>
             )}
